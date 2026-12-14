@@ -10,13 +10,16 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createBus, urlLoader } from '../docs/lib/jeju-bus.mjs';
 import { SERVER_INFO, INSTRUCTIONS, toolListForMcp, callTool } from '../docs/lib/mcp-tools.mjs';
+import { createGeocoder } from '../docs/lib/geocode.mjs';
 
 const dataDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../docs/data');
 const loader = process.env.JEJU_BUS_DATA_URL
   ? urlLoader(process.env.JEJU_BUS_DATA_URL)
   : async (name) => JSON.parse(fs.readFileSync(path.join(dataDir, name + '.json'), 'utf8'));
 const bus = createBus({ loader });
-bus.warm().catch(() => {}); // 경로탐색 색인 미리 만들기(실패해도 요청 시 다시 시도)
+bus.warm().catch(() => {});
+// 주소→좌표 변환: 환경변수 VWORLD_KEY 가 있을 때만 사용(없으면 해당 도구가 안내 메시지를 돌려줍니다)
+bus.geocoder = createGeocoder({ key: process.env.VWORLD_KEY, domain: process.env.VWORLD_DOMAIN });
 
 const server = new Server(SERVER_INFO, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolListForMcp() }));

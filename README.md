@@ -12,16 +12,17 @@
 
 > ⚠️ 데이터는 시뮬레이터에 들어 있는 값 그대로입니다. 실시간 도착정보·요금은 없고, 공식 시간표/BIS 가 아닙니다.
 
-## 도구 (12개)
+## 도구 (13개)
 
 | 도구 | 용도 |
 |---|---|
-| `plan_trip` | **최단시간 길 안내 (RAPTOR)**. 출발·도착(이름 또는 "위도,경도"), 출발 시각(기본: 지금, 한국시간), 요일, 최대 환승(기본 3). 도착시각·환승횟수 파레토 경로, 탑승/하차 정류장·시각, 도보, 대기, 이후 출발 편 |
+| `plan_trip` | **최단시간 길 안내 (RAPTOR)**. 출발·도착(이름, "위도,경도" 또는 주소), 출발 시각(기본: 지금, 한국시간), 요일, 최대 환승(기본 3). 도착시각·환승횟수 파레토 경로, 탑승/하차 정류장·시각, 도보, 대기, 이후 출발 편 |
 | `ask` | 한국어 질문을 해석해 알맞은 조회를 실행 ("제주시청에서 중문 가는 가장 빠른 길", "202번 첫차 막차" …) |
 | `search_routes` / `get_route` | 노선번호·표기명·유형·정류장으로 노선 찾기 / 노선 상세(운수사, 패턴별 기·종점, 첫차·막차) |
 | `list_route_stops` | 노선의 정류장 목록(운행 순서) |
 | `search_stops` / `routes_at_stop` | 정류장 이름 퍼지 검색 / 그 정류장을 지나는 노선 |
-| `nearest_stops` | 좌표 근처 정류장 |
+| `geocode_address` | **주소 → 좌표 변환(브이월드)**. 도로명주소·지번주소·장소 이름을 위도·경도로 바꾸고 근처 정류장을 알려줌. 서버에 `VWORLD_KEY` 비밀값이 있어야 하며, 사용자는 키가 필요 없음 |
+| `nearest_stops` | 좌표 근처 정류장(`address` 로 주소도 가능) |
 | `get_schedule` | 요일별 첫차·막차·운행횟수·시간대별 횟수·평균 간격(운행 시각에서 계산)·시각표 |
 | `find_direct_routes`, `find_transfer_routes` | (보조) 시각과 무관한 직행 / 1회 환승 노선 조회 |
 | `about_data` | 데이터 규모와 한계 |
@@ -30,6 +31,7 @@
 - 알고리즘: RAPTOR (Delling·Pajor·Werneck 2012). 라운드 k = 버스를 k번 탄 경로. 실제 **운행(trip)별 정류장 통과 시각**을 그대로 사용합니다(5,750개 운행, 840개 패턴).
 - 결과: 환승횟수별로 더 빨리 도착하는 경우만 남긴 **파레토 최적 경로**(예: 환승 1회 76분 vs 직행 149분), 그리고 `count`(기본 2)개의 "이후 출발 편"(가장 빠른 경로의 첫 승차 뒤로 다시 탐색).
 - **환승 도보**: 정류장 간 직선거리 ≤ 300m(`maxWalkMeters`), 도보 4.5km/h(`walkSpeedKmh`). 버스→버스 환승에는 최소 2분 여유(`transferBufferMin`). 연속 도보는 하지 않음.
+- **주소 입력**: "제주시 문연로 6", "연동 312-1" 처럼 주소로 보이는데 정류장 이름과 맞지 않으면 브이월드로 좌표를 구한 뒤 그 좌표에서 걸어가는 것으로 계산합니다(서버에 `VWORLD_KEY` 가 설정된 경우). 예: `ask("평일 9시에 제주시 문연로 6에서 중문 가는 가장 빠른 길")`.
 - **좌표 입력**: `"33.4996,126.5312"` 처럼 주면 반경 `accessMeters`(기본 500m) 안 정류장까지 걸어가는 것으로 계산.
 - 요일은 `weekday`/`weekend`(생략하면 오늘, Asia/Seoul). 공휴일 정보가 없어 토·일만 주말로 봅니다. 자정을 넘긴 전날 막차는 고려하지 않습니다.
 - **한계**: 운행표에 있는 정류장만 경로에 쓰입니다. 노선에 따라 전 정류장이 들어 있기도 하고(예: 201번 187개) 주요 정류장(시간점)만 들어 있기도 해서(전체 패턴 중앙값 16개), 실제로는 더 가까운 정류장/노선이 있어도 찾지 못할 수 있습니다. 정류장 이름 입력은 이름이 같거나 앞부분이 같은 정류장 중 노선이 많은 상위 6개 이름 묶음을 씁니다(“중문”, “성산” 같은 짧은 이름은 여러 정류장에 걸침).
@@ -64,6 +66,7 @@ docs/                 정적 파일(GitHub Pages 또는 Worker 자산으로 서�
   config.js           Worker 주소 설정
   lib/raptor.mjs      RAPTOR 길찾기
   lib/jeju-bus.mjs    질의 라이브러리(정류장 퍼지 매칭, 노선·시간표·직행·환승·근처 정류장, plan_trip)
+  lib/geocode.mjs     주소→좌표 변환(브이월드 지오코더·검색 API)
   lib/ask.mjs         한국어 질문 해석
   lib/mcp-tools.mjs   MCP 도구 정의 + JSON-RPC 처리 (Worker·stdio·브라우저 공용)
   lib/mcp-client.mjs  브라우저용 최소 MCP(HTTP) 클라이언트
@@ -109,6 +112,42 @@ Worker 는 `Access-Control-Allow-Origin: *`, `OPTIONS` 사전요청 응답, `Mcp
   c.callToolText('plan_trip', { from: '제주시청', to: '중문', depart: '09:00' }).then(console.log);
 </script>
 ```
+
+## 주소 → 좌표 변환 (브이월드 지오코더) 설정
+
+`geocode_address` 와 주소로 하는 길안내는 서버가 **브이월드(국토교통부 공간정보 오픈플랫폼)** 지오코더 API 2.0 / 검색 API 2.0 을 대신 호출합니다. 인증키는 Cloudflare Worker 비밀값 `VWORLD_KEY` 에만 두므로 MCP 를 쓰는 사람은 여전히 키가 필요 없습니다. 키가 없으면 이 기능만 "설정되어 있지 않습니다" 안내를 돌려주고 다른 도구는 그대로 동작합니다.
+
+- 동작: 도로명주소(`type=ROAD`) → 실패하면 지번주소(`type=PARCEL`) → 그래도 없으면 검색 API 장소(`type=PLACE`, 제주 범위 `bbox=126.1,33.1,127.0,33.6`) 순서로 찾습니다. 지역명이 없으면 `제주특별자치도` 를 붙이고, 결과가 제주 밖이면 경고합니다.
+- 브이월드 이용 조건에 따라("API 요청은 실시간으로 사용, 별도의 저장장치나 데이터베이스에 저장할 수 없습니다") 변환 결과를 저장하거나 캐시하지 않습니다. 일일 한도는 40,000건입니다.
+- 브라우저 오프라인 라이브러리(`docs/lib/jeju-bus.js` 를 file:// 로 직접 쓰는 경우)에서는 키가 없으므로 주소 변환을 쓸 수 없고 안내 메시지가 나옵니다. 데모 페이지가 Worker 에 연결돼 있으면 Worker 가 변환합니다.
+
+### 1. 인증키 받기
+1. [브이월드](https://www.vworld.kr) 에 회원가입·로그인 → **오픈API → 인증키 발급**.
+2. 활용 API 에서 **지오코더 API** 와 **검색 API** 를 체크합니다.
+3. 서비스유형: 웹사이트, 서비스URL: `jeju-bus-mcp.hjs1118.workers.dev` (발급 때 입력한 도메인과 다르면 `INCORRECT_KEY` 오류가 날 수 있습니다).
+4. 발급된 키는 **저장소(공개)나 코드에 절대 넣지 말고** 아래 비밀값으로만 등록합니다.
+
+### 2. Cloudflare Worker 비밀값으로 등록 (둘 중 하나)
+- **대시보드**: Workers & Pages → `jeju-bus-mcp` → Settings → **Variables and Secrets** → Add → Type **Secret**, 이름 `VWORLD_KEY`, 값에 인증키 → Deploy.
+- **명령어** (저장소 폴더에서):
+  ```bash
+  npx wrangler secret put VWORLD_KEY
+  # 프롬프트에 인증키를 붙여 넣고 Enter
+  ```
+- (선택) 서비스URL 을 다르게 등록했다면 변수 `VWORLD_DOMAIN` 에 그 값을 넣으세요. 기본값은 `https://jeju-bus-mcp.hjs1118.workers.dev` 이며 요청에 `domain` 파라미터로 함께 보냅니다.
+- 비밀값은 코드를 다시 배포해도 유지됩니다.
+
+### 3. 로컬 개발
+- `npx wrangler dev` 로 시험할 때는 저장소 폴더에 `.dev.vars` 파일을 만들고 `VWORLD_KEY=발급받은키` 한 줄을 넣습니다. `.dev.vars` 는 `.gitignore` 에 있어 커밋되지 않습니다.
+- 로컬 stdio 서버(`server/stdio.mjs`)는 환경변수 `VWORLD_KEY` (선택 `VWORLD_DOMAIN`) 가 있을 때만 주소 변환을 합니다.
+
+### 4. 확인
+```bash
+curl https://jeju-bus-mcp.hjs1118.workers.dev/health      # "geocoder": true 이면 키 등록됨
+curl -X POST https://jeju-bus-mcp.hjs1118.workers.dev/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"geocode_address","arguments":{"address":"제주시 문연로 6"}}}'
+```
+오류가 나면: `INVALID_KEY` 등록되지 않은 키, `INCORRECT_KEY` 발급 때 입력한 서비스URL/도메인 불일치(`VWORLD_DOMAIN` 확인), `OVER_REQUEST_LIMIT` 일일 한도 초과.
 
 ## 2) Claude Desktop / Cursor 설정
 `examples/claude_desktop_config.json`, `examples/cursor_mcp.json` 참고.

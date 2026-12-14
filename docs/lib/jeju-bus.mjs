@@ -8,6 +8,7 @@
 // (요금, 실시간 도착정보, 공식 배차간격 원자료는 HTML에 없으므로 제공하지 않습니다.)
 
 import { buildRaptorIndex, raptor } from './raptor.mjs';
+import { looksLikeAddress } from './geocode.mjs';
 
 // ───────────────────────── 데이터 로더 ─────────────────────────
 /** 번들(전역 JEJU_BUS_DATA 또는 객체)에서 읽는 로더 */
@@ -208,15 +209,29 @@ export function createBus(opts = {}) {
     return raptorIdx.get(day);
   }
   const COORD = /^\s*(-?\d{1,3}\.\d+)\s*[,\s]\s*(-?\d{1,3}\.\d+)\s*$/;
+  // 주소처럼 보이고 정류장 이름과 맞지 않으면 지오코더로 좌표를 구합니다(지오코더가 설정된 경우).
+  async function geocodeIfAddress(spec) {
+    if (typeof spec !== 'string' || !looksLikeAddress(spec)) return null;
+    const m = await matchStops(spec, { limit: 1 });
+    if (m.length && m[0].score >= 80) return null; // 정류장 이름이 우선
+    if (!api.geocoder) return { error: `'${spec}' 은(는) 주소로 보이지만, 이 환경에서는 주소를 좌표로 바꿀 수 없습니다(주소 변환은 서버에 브이월드 키가 설정된 경우에만 됩니다). 정류장 이름이나 "위도,경도"로 입력하세요.` };
+    const g = await api.geocoder.geocode(spec);
+    if (!g.found) return { error: g.message };
+    if (!g.inJeju) return { error: `'${spec}' 의 좌표(${g.lat}, ${g.lng})가 제주 지역 밖입니다.` };
+    return { coord: { lat: g.lat, lng: g.lng }, geocoded: { input: spec, address: g.address || g.name, name: g.name, matchType: g.matchType, matchTypeKo: g.matchTypeKo, lat: g.lat, lng: g.lng } };
+  }
   async function resolveEndpoint(spec, idx, accessMeters, speed) {
-    let c = null;
+    let c = null, geocoded = null;
+    const ga = await geocodeIfAddress(spec);
+    if (ga?.error) return { label: String(spec), kind: 'address', stops: [], error: ga.error };
+    if (ga) { spec = ga.coord; geocoded = ga.geocoded; }
     if (spec && typeof spec === 'object' && Number.isFinite(+spec.lat) && Number.isFinite(+(spec.lng ?? spec.lon))) c = { lat: +spec.lat, lng: +(spec.lng ?? spec.lon) };
     else if (typeof spec === 'string' && COORD.test(spec)) { const m = spec.match(COORD); c = { lat: +m[1], lng: +m[2] }; }
     if (c) {
       const res = [];
       for (let i = 0; i < idx.n; i++) { if (Math.abs(idx.lat[i] - c.lat) > 0.01 || Math.abs(idx.lon[i] - c.lng) > 0.012) continue; const d = haversine(c.lat, c.lng, idx.lat[i], idx.lon[i]); if (d <= accessMeters) res.push({ i, meters: Math.round(d), min: d / speed }); }
       res.sort((a, b) => a.meters - b.meters);
-      return { label: `(${c.lat}, ${c.lng})`, kind: 'coord', center: c, stops: res.slice(0, 12) };
+      return { label: geocoded ? `${geocoded.input} (주소→좌표 ${c.lat}, ${c.lng})` : `(${c.lat}, ${c.lng})`, kind: geocoded ? 'address' : 'coord', center: c, stops: res.slice(0, 12), ...(geocoded ? { geocoded } : {}) };
     }
     // 이름이 같거나 앞부분이 같은(≥80점) 정류장 중, 노선이 많이 서는 상위 6개 이름 묶음(같은 이름·끝 숫자만 다른 정류장은 한 묶음)
     const all = await matchStops(spec, { limit: 60 });
@@ -352,6 +367,7 @@ export function createBus(opts = {}) {
       const speed = (walkSpeedKmh * 1000) / 60; // m/분
       const idx = await getRaptorIndex(dayUsed);
       const F = await resolveEndpoint(from, idx, accessMeters, speed), T = await resolveEndpoint(to, idx, accessMeters, speed);
+      if (F.error || T.error) return { found: false, message: F.error || T.error };
       if (!F.stops.length || !T.stops.length) return { found: false, message: `${!F.stops.length ? `출발지 '${from}'` : `도착지 '${to}'`}에 해당하는, 운행표에 있는 정류장을 찾지 못했습니다.` };
       const targets = T.stops.map((x) => ({ stop: x.i, egress: x.min }));
       const run = (t0) => raptor(idx, { sources: F.stops.map((x) => ({ stop: x.i, time: t0 + x.min })), targets, maxTransfers: Math.min(+maxTransfers, 6), buffer: +transferBufferMin, walkSpeed: speed, maxWalk: +maxWalkMeters })
@@ -361,6 +377,8 @@ export function createBus(opts = {}) {
       const first = run(dep).filter((j) => j.legs.length);
       const out = { found: first.length > 0, day: dayUsed, depart: fmtTime(dep), from: { query: F.label, stops: (F.matched || F.stops.map((x) => S.stopById.get(idx.stopIds[x.i]).name)).slice(0, 6) }, to: { query: T.label, stops: (T.matched || T.stops.map((x) => S.stopById.get(idx.stopIds[x.i]).name)).slice(0, 6) },
         settings: { maxTransfers: Math.min(+maxTransfers, 6), maxWalkMeters: +maxWalkMeters, walkSpeedKmh: +walkSpeedKmh, transferBufferMin: +transferBufferMin, accessMeters: F.kind === 'coord' || T.kind === 'coord' ? +accessMeters : undefined } };
+      if (F.geocoded) out.from.geocoded = F.geocoded;
+      if (T.geocoded) out.to.geocoded = T.geocoded;
       if (!first.length) { out.message = `${DAY_KO[dayUsed]} ${fmtTime(dep)} 이후 ${maxTransfers}회 이하 환승으로 갈 수 있는 경로를 찾지 못했습니다. (운행이 끝났거나, 데이터의 정류장이 이어지지 않을 수 있습니다)`; out.journeys = []; out.later = []; return out; }
       out.journeys = first.map(clean);
       // 이후 출발 편: 가장 빠른 경로의 첫 승차 시각 뒤로 다시 탐색(프로파일 방식)
@@ -470,8 +488,15 @@ export function createBus(opts = {}) {
       return { found: true, matchedFrom: ma.slice(0, 5).map((m) => m.stop.name), matchedTo: mb.slice(0, 5).map((m) => m.stop.name), count: out.length, transfers: out, note: '환승 대기시간은 계산하지 않았습니다. 시각은 get_schedule 로 확인하세요.' };
     },
 
-    async nearestStops({ lat, lng, radiusMeters = 500, limit = 5, includeUnserved = false, includeDrt = false } = {}) {
+    async nearestStops({ lat, lng, address, radiusMeters = 500, limit = 5, includeUnserved = false, includeDrt = false } = {}) {
       await ready();
+      let geocoded;
+      if (address && !(Number.isFinite(+lat) && Number.isFinite(+lng))) {
+        if (!api.geocoder) return { found: false, message: '주소로 찾기는 서버에 브이월드 키가 설정된 경우에만 됩니다. 위도(lat)와 경도(lng)를 입력하세요.' };
+        const g = await api.geocoder.geocode(address);
+        if (!g.found) return { found: false, message: g.message };
+        lat = g.lat; lng = g.lng; geocoded = { input: address, address: g.address || g.name, matchType: g.matchType, lat: g.lat, lng: g.lng, inJeju: g.inJeju };
+      }
       if (!Number.isFinite(+lat) || !Number.isFinite(+lng)) return { found: false, message: '위도(lat)와 경도(lng)가 필요합니다.' };
       lat = +lat; lng = +lng;
       const pool = includeUnserved ? S.stops : S.stops.filter((s) => s.served);
@@ -484,7 +509,7 @@ export function createBus(opts = {}) {
         const dr = (await load('drt')).map((x) => ({ x, d: haversine(lat, lng, x.lat, x.lon) })).filter((e) => e.d <= radiusMeters).sort((a, b) => a.d - b.d).slice(0, limit);
         drtStops = dr.map(({ x, d }) => ({ ...x, distanceMeters: Math.round(d) }));
       }
-      return { found: true, center: { lat, lng }, radiusMeters, count: stops.length, stops, ...(drtStops ? { drtStops } : {}) };
+      return { found: true, center: { lat, lng }, ...(geocoded ? { geocoded } : {}), radiusMeters, count: stops.length, stops, ...(drtStops ? { drtStops } : {}) };
     },
 
     /** 시간표: 노선(+정류장) 기준 첫차·막차·운행횟수·배차간격(계산값)·시각표 */
@@ -523,6 +548,14 @@ export function createBus(opts = {}) {
     },
 
   };
+  /** 주소/장소 → 좌표 + 근처 정류장 */
+  api.geocodeAddress = async ({ address, type = 'auto', radiusMeters = 500, limit = 5 } = {}) => {
+    if (!api.geocoder) return { found: false, message: '주소→좌표 변환은 서버(Cloudflare Worker 또는 키가 설정된 stdio 서버)에서만 됩니다. 브라우저 오프라인 데이터로는 주소를 좌표로 바꿀 수 없습니다. 정류장 이름이나 "위도,경도"로 입력하세요.' };
+    const g = await api.geocoder.geocode(address, { type });
+    if (!g.found) return g;
+    const near = await api.nearestStops({ lat: g.lat, lng: g.lng, radiusMeters, limit });
+    return { ...g, nearestStops: near.stops || [] };
+  };
   api.matchStops = matchStops;
   /** (Worker 시작 시) 경로탐색 색인을 미리 만들어 첫 요청 지연/CPU 를 없앱니다 */
   api.warm = async () => { await getRaptorIndex('weekday'); await getRaptorIndex('weekend'); };
@@ -560,6 +593,16 @@ export const formatters = {
   routesAtStop(r) {
     if (!r.found) return r.message;
     return `'${nameList(r.matchedStops.map((s) => s.name), 3)}' 정류장을 지나는 노선 ${r.routeCount}개:\n` + r.routes.map((x) => `- ${x.route}번 [${x.type}] → ${nameList(x.toward, 3) || '종점'}`).join('\n') + '\n' + STOP_NOTE;
+  },
+  geocodeAddress(r) {
+    if (!r.found) return r.message;
+    const head = r.matchType === 'place' ? `${r.input} → 장소 '${r.name}'${r.address ? ` (${r.address})` : ''}` : `${r.input} → ${r.address}`;
+    let t = `${head}\n좌표: 위도 ${r.lat}, 경도 ${r.lng} (${r.matchTypeKo})`;
+    if (!r.inJeju) t += '\n⚠ 제주 지역 밖의 좌표입니다.';
+    if (r.candidates?.length > 1) t += '\n다른 후보: ' + r.candidates.slice(1, 4).map((c) => `${c.title}(${c.lat}, ${c.lng})`).join(', ');
+    if (r.nearestStops?.length) t += '\n근처 정류장:\n' + r.nearestStops.map((s) => `- ${s.name} ${s.distanceMeters}m · 노선 ${nameList(s.routes, 10) || '없음'}`).join('\n');
+    else t += '\n근처(기본 500m) 정류장이 없습니다.';
+    return t;
   },
   planTrip(r) {
     if (!r.found) return r.message;

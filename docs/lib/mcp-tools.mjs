@@ -50,8 +50,14 @@ export const TOOLS = [
   {
     name: 'plan_trip', title: '최단시간 길 안내 (RAPTOR)',
     description: '출발지에서 도착지까지 가장 빨리 도착하는 버스 경로를 RAPTOR 알고리즘으로 계산합니다. 시뮬레이터에 내장된 실제 운행표(정류장별 통과 시각)를 쓰고, 300m 이내 정류장 사이 도보 환승과 환승 여유(기본 2분)를 반영합니다. 도착시각·환승횟수 파레토 최적 경로(탑승·하차 정류장과 시각, 도보, 대기시간)와 이후 출발 편을 돌려줍니다. from/to 는 정류장 이름(부분 일치) 또는 "위도,경도". depart 를 생략하면 지금(Asia/Seoul) 기준입니다. 운행표에 있는 정류장만 경로에 쓰입니다.',
-    inputSchema: { type: 'object', properties: { from: S('출발지: 정류장 이름 또는 "위도,경도" (예: 제주시청, "33.4996,126.5312")'), to: S('도착지: 정류장 이름 또는 "위도,경도"'), depart: S('출발 시각 HH:MM (생략하면 현재 시각, 한국 시간)'), day: DAY, maxTransfers: N('최대 환승 횟수(기본 3, 최대 6)'), maxWalkMeters: N('환승 도보 허용 거리 m(기본 300)'), accessMeters: N('좌표 입력 시 출발·도착 정류장까지 도보 반경 m(기본 500)'), walkSpeedKmh: N('도보 속도 km/h(기본 4.5)'), transferBufferMin: N('버스 환승 최소 여유 분(기본 2)'), count: N('이후 출발 편 개수(기본 2, 0~8)') }, required: ['from', 'to'] },
+    inputSchema: { type: 'object', properties: { from: S('출발지: 정류장 이름, "위도,경도", 또는 주소(예: 제주시청, "33.4996,126.5312", "제주시 문연로 6")'), to: S('도착지: 정류장 이름, "위도,경도", 또는 주소'), depart: S('출발 시각 HH:MM (생략하면 현재 시각, 한국 시간)'), day: DAY, maxTransfers: N('최대 환승 횟수(기본 3, 최대 6)'), maxWalkMeters: N('환승 도보 허용 거리 m(기본 300)'), accessMeters: N('좌표 입력 시 출발·도착 정류장까지 도보 반경 m(기본 500)'), walkSpeedKmh: N('도보 속도 km/h(기본 4.5)'), transferBufferMin: N('버스 환승 최소 여유 분(기본 2)'), count: N('이후 출발 편 개수(기본 2, 0~8)') }, required: ['from', 'to'] },
     run: async (bus, a) => { const d = await bus.planTrip(a); return { data: d, text: formatters.planTrip(d) }; },
+  },
+  {
+    name: 'geocode_address', title: '주소 → 좌표 변환 (브이월드)',
+    description: '도로명주소·지번주소(또는 장소 이름)를 위도·경도로 바꾸고, 그 근처 버스 정류장을 알려줍니다. 서버에 브이월드 인증키가 설정되어 있어야 합니다(사용자 키는 필요 없음). 예: "제주시 문연로 6", "제주시 연동 312-1". 지역명이 없으면 제주특별자치도로 보고 찾습니다.',
+    inputSchema: { type: 'object', properties: { address: S('주소 또는 장소 이름 (예: 제주시 문연로 6)'), type: { type: 'string', enum: ['auto', 'road', 'parcel'], description: 'auto(기본): 도로명주소 → 지번주소 → 장소 검색 순서로 시도, road: 도로명주소만, parcel: 지번주소만' }, radiusMeters: N('근처 정류장 반경 m(기본 500)'), limit: N('근처 정류장 최대 개수(기본 5)') }, required: ['address'] },
+    run: async (bus, a) => { const d = await bus.geocodeAddress(a); return { data: d, text: formatters.geocodeAddress(d) }; },
   },
   {
     name: 'find_direct_routes', title: '직행 노선 찾기 (A → B, 보조)',
@@ -67,8 +73,8 @@ export const TOOLS = [
   },
   {
     name: 'nearest_stops', title: '좌표 근처 정류장',
-    description: '위도·경도 근처의 정류장을 가까운 순서로 알려줍니다(제주도 좌표: 위도 33.1~33.6, 경도 126.1~127.0).',
-    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: ['lat', 'lng'] },
+    description: '위도·경도(또는 주소) 근처의 정류장을 가까운 순서로 알려줍니다(제주도 좌표: 위도 33.1~33.6, 경도 126.1~127.0).',
+    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), address: S('주소(위도·경도 대신, 서버에 브이월드 키가 설정된 경우)'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: [] },
     run: async (bus, a) => { const d = await bus.nearestStops(a); return { data: d, text: formatters.nearestStops(d) }; },
   },
   {

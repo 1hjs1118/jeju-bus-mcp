@@ -19,6 +19,7 @@ const CALLS = {
   nearest_stops: { lat: 33.4996, lng: 126.5312 },
   get_schedule: { route: '202', day: 'weekday' },
   about_data: {},
+  geocode_address: { address: '제주시 문연로 6' },
 };
 
 test('stdio: 도구 목록과 전체 호출', async () => {
@@ -29,6 +30,11 @@ test('stdio: 도구 목록과 전체 호출', async () => {
   for (const t of tools) assert.ok(t.description && /[가-힣]/.test(t.description), t.name + ' 설명(한국어)');
   for (const [name, args] of Object.entries(CALLS)) {
     const r = await client.callTool({ name, arguments: args });
+    if (name === 'geocode_address' && !process.env.VWORLD_KEY) {
+      // 키가 없으면 안내 메시지와 함께 오류를 돌려줘야 한다 (다른 도구는 영향 없음)
+      assert.ok(r.content[0].text.includes('VWORLD_KEY'));
+      continue;
+    }
     assert.ok(!r.isError, `${name}: ${JSON.stringify(r.content)}`);
     assert.ok(r.content[0].text.length > 5, name);
   }

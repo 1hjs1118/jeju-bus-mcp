@@ -19,7 +19,7 @@ test('initialize / tools/list / tools/call / 알림', async () => {
   r = await call('POST', '/mcp', { jsonrpc: '2.0', method: 'notifications/initialized' });
   assert.equal(r.status, 202);
   r = await call('POST', '/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal((await r.json()).result.tools.length, 12);
+  assert.equal((await r.json()).result.tools.length, 13);
   r = await call('POST', '/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'routes_at_stop', arguments: { stop: '제주공항' } } });
   const j = await r.json();
   assert.ok(j.result.content[0].text.includes('노선'));

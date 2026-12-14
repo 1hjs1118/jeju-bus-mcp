@@ -1,5 +1,6 @@
 // ask.mjs — 한국어 질문을 간단한 규칙으로 해석해 jeju-bus 함수로 연결합니다 (LLM 없음).
 import { formatters, parseTime } from './jeju-bus.mjs';
+import { looksLikeAddress } from './geocode.mjs';
 
 export const ASK_EXAMPLES = [
   '202번 노선 정류장',
@@ -12,6 +13,7 @@ export const ASK_EXAMPLES = [
   '제주시청 근처 정류장',
   '33.4996, 126.5312 근처 정류장',
   '121번 운수사',
+  '제주시 문연로 6에서 중문 가는 가장 빠른 길',
 ];
 
 const NEAR = /(근처|주변|가까운|인근)/;
@@ -78,6 +80,19 @@ export async function ask(bus, question) {
     const data = await fn(params);
     return { intent, params, data, text: formatters[fnName](data) };
   };
+
+  // 주소 → 좌표
+  if (looksLikeAddress(q.replace(/\s*(좌표|위도|경도|위치)\s*$/, '')) && /(좌표|위도|경도|위치)\s*(알려|은|는|이|가)?\s*$/.test(q)) {
+    const address = q.replace(/\s*(의)?\s*(좌표|위도|경도|위치)\s*(알려|은|는|이|가)?\s*$/, '').trim();
+    return done('geocode_address', { address }, 'geocodeAddress', (p) => bus.geocodeAddress(p));
+  }
+  if (NEAR.test(q)) {
+    const addr = cleanPlace(q.replace(NEAR, ' ').replace(/(있는|가장|제일)/g, ' '));
+    if (looksLikeAddress(addr)) {
+      const data = await bus.nearestStops({ address: addr, radiusMeters: 500, limit: 6 });
+      return { intent: 'nearest_stops', params: { address: addr }, data, text: (data.found ? `'${addr}' 기준\n` : '') + formatters.nearestStops(data) };
+    }
+  }
 
   // 좌표 근처 정류장
   const co = q.match(/(3[3-4]\.\d+)\s*[,\s/]\s*(12[5-7]\.\d+)/);

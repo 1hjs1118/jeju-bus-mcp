@@ -2,6 +2,159 @@
 (function (global) {
 'use strict';
 const __SCRIPT_URL = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || (typeof location !== 'undefined' ? location.href : 'file:///');
+// ───── geocode.mjs ─────
+// geocode.mjs — 브이월드(VWorld) 지오코더/검색 API로 주소·장소 이름을 위도·경도로 바꿉니다.
+// 키(VWORLD_KEY)는 서버(Worker 비밀값 또는 stdio 환경변수)에만 둡니다.
+// 브이월드 이용 조건(결과는 실시간으로만 사용, 별도 저장장치·DB 저장 금지)에 따라 결과를 저장·캐시하지 않습니다.
+// 참고 문서:
+//   Geocoder API 2.0: https://www.vworld.kr/dev/v4dv_geocoderguide2_s001.do
+//   검색 API 2.0:     https://www.vworld.kr/dev/v4dv_search2_s001.do
+
+const DEFAULT_DOMAIN = 'https://jeju-bus-mcp.hjs1118.workers.dev';
+const GEOCODE_URL = 'https://api.vworld.kr/req/address';
+const SEARCH_URL = 'https://api.vworld.kr/req/search';
+// 제주 범위(본섬 + 추자도·우도·마라도 포함하도록 여유를 둔 상자)
+const JEJU_BBOX = { minLat: 33.1, maxLat: 34.05, minLng: 126.08, maxLng: 127.0 };
+// 장소 검색(bbox)용: 본섬 범위
+const JEJU_SEARCH_BBOX_STR = '126.1,33.1,127.0,33.6';
+const inJeju = (lat, lng) => lat >= JEJU_BBOX.minLat && lat <= JEJU_BBOX.maxLat && lng >= JEJU_BBOX.minLng && lng <= JEJU_BBOX.maxLng;
+
+const NO_KEY_MESSAGE = '주소→좌표 변환(브이월드 지오코더)이 이 서버에 설정되어 있지 않습니다. 관리자가 Cloudflare Worker 비밀값 VWORLD_KEY 를 등록하면 사용할 수 있습니다. 다른 도구(노선·정류장·시간표·길안내)는 그대로 쓸 수 있고, 길안내의 출발지·도착지는 정류장 이름이나 "위도,경도"로 입력하세요.';
+const OFFLINE_MESSAGE = '주소→좌표 변환은 서버(Cloudflare Worker 또는 키가 설정된 stdio 서버)에서만 됩니다. 브라우저 오프라인 데이터로는 주소를 좌표로 바꿀 수 없습니다. 정류장 이름이나 "위도,경도"로 입력하세요.';
+
+const ERROR_KO = {
+  PARAM_REQUIRED: '필수 파라미터가 빠졌습니다',
+  INVALID_TYPE: '파라미터 값이 올바르지 않습니다',
+  INVALID_RANGE: '파라미터 값이 범위를 벗어났습니다',
+  INVALID_KEY: '등록되지 않은 인증키입니다',
+  INCORRECT_KEY: '인증키 정보가 올바르지 않습니다(인증키 발급 때 입력한 서비스URL/도메인과 다를 때 발생)',
+  UNAVAILABLE_KEY: '인증키를 일시적으로 사용할 수 없습니다',
+  OVER_REQUEST_LIMIT: '브이월드 일일 사용량 한도를 넘었습니다',
+  SYSTEM_ERROR: '브이월드 시스템 오류입니다',
+  UNKNOWN_ERROR: '브이월드의 알 수 없는 오류입니다',
+};
+
+/** 도로명주소/지번주소처럼 보이는가 (정류장 이름과 구분하는 용도) */
+function looksLikeAddress(s) {
+  const t = String(s ?? '').trim();
+  if (!t || /^\s*-?\d{1,3}\.\d+\s*[,\s]\s*-?\d{1,3}\.\d+\s*$/.test(t)) return false;
+  // 도로명 + 건물번호: 문연로 6, 중앙로 100, 한림중앙로 12-3, 1100로 2897, 문연로6
+  if (/[가-힣0-9]+(로|길)\s*\d+(-\d+)?(?!\d)/.test(t)) return true;
+  // 지번: 연동 312-1, 애월읍 광령리 123, 이도2동 1176-1, 산 12 (동/리/가 + 번지, 끝에 '번지' 허용)
+  if (/(^|\s)[가-힣]+\d*(동|리|가)\s*(산\s*)?\d+(-\d+)?\s*(번지)?\s*$/.test(t)) return true;
+  return false;
+}
+
+/** 지역명이 없으면 '제주특별자치도'를 앞에 붙입니다(제주로 한정). */
+function withJejuPrefix(address) {
+  const t = String(address ?? '').trim().replace(/\s+/g, ' ');
+  if (/^(제주|서귀포)/.test(t) || /(^|\s)(제주시|서귀포시)(\s|$)/.test(t)) return { address: t, prefixed: false };
+  if (/^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남)/.test(t)) return { address: t, prefixed: false, otherRegion: true };
+  return { address: '제주특별자치도 ' + t, prefixed: true };
+}
+
+const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * @param {{key?:string, domain?:string, fetchImpl?:Function, timeoutMs?:number, }} opts
+ */
+function createGeocoder(opts = {}) {
+  const key = opts.key ? String(opts.key).trim() : '';
+  // 인증키는 발급 때 입력한 서비스URL(도메인)과 대조될 수 있어 domain 을 함께 보냅니다. VWORLD_DOMAIN 으로 바꿀 수 있습니다.
+  const domain = opts.domain ? String(opts.domain).trim() : DEFAULT_DOMAIN;
+  const timeoutMs = opts.timeoutMs ?? 6000;
+  const doFetch = (...a) => (opts.fetchImpl || globalThis.fetch)(...a);
+
+
+  async function getJson(base, params) {
+    const u = new URL(base);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
+    u.searchParams.set('key', key);
+    if (domain) u.searchParams.set('domain', domain); // 문서 파라미터 표에는 없지만, INCORRECT_KEY(발급 시 도메인 불일치) 대응용
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await doFetch(u.toString(), { signal: ctl.signal, headers: { Accept: 'application/json' } });
+      if (!res.ok) return { status: 'HTTP_ERROR', message: `브이월드 응답 오류(HTTP ${res.status})` };
+      const j = await res.json();
+      return j?.response ?? { status: 'BAD_RESPONSE', message: '브이월드 응답 형식을 해석하지 못했습니다' };
+    } catch (e) {
+      if (e?.name === 'AbortError') return { status: 'TIMEOUT', message: `브이월드 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다` };
+      return { status: 'NETWORK_ERROR', message: '브이월드에 연결하지 못했습니다: ' + (e?.message || e) };
+    } finally { clearTimeout(timer); }
+  }
+
+  const errOf = (r) => {
+    const code = r?.error?.code || r.status;
+    return { code, message: r?.error?.text || r.message || ERROR_KO[code] || code, ko: ERROR_KO[code] || r.message || code };
+  };
+  const fatal = (r) => ['HTTP_ERROR', 'TIMEOUT', 'NETWORK_ERROR', 'BAD_RESPONSE'].includes(r.status) || r.status === 'ERROR';
+
+  async function geocodeOne(address, type) {
+    const r = await getJson(GEOCODE_URL, { service: 'address', request: 'getcoord', version: '2.0', crs: 'epsg:4326', address, type, format: 'json', refine: 'true', simple: 'false' });
+    if (r.status === 'OK' && r.result?.point) {
+      const lat = +r.result.point.y, lng = +r.result.point.x;
+      if (Number.isFinite(lat) && Number.isFinite(lng)) return { ok: true, lat, lng, normalized: clean(r.refined?.text) || address, structure: r.refined?.structure };
+    }
+    return { ok: false, notFound: r.status === 'NOT_FOUND', ...(r.status === 'NOT_FOUND' ? {} : { error: errOf(r) }), fatal: fatal(r) };
+  }
+
+  async function searchPlace(query) {
+    const r = await getJson(SEARCH_URL, { service: 'search', request: 'search', version: '2.0', crs: 'EPSG:4326', query, type: 'PLACE', size: 10, page: 1, format: 'json', errorformat: 'json', bbox: JEJU_SEARCH_BBOX_STR });
+    if (r.status === 'OK') {
+      const items = r.result?.items || [];
+      const list = (Array.isArray(items) ? items : [items]).map((it) => ({ title: clean(it.title), category: it.category, road: clean(it.address?.road), parcel: clean(it.address?.parcel), lat: +it.point?.y, lng: +it.point?.x })).filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+      return { ok: list.length > 0, list };
+    }
+    return { ok: false, notFound: r.status === 'NOT_FOUND', ...(r.status === 'NOT_FOUND' ? {} : { error: errOf(r) }), fatal: fatal(r) };
+  }
+
+  /**
+   * 주소(도로명/지번) 또는 장소 이름 → 좌표
+   * @param {string} query
+   * @param {{type?:'auto'|'road'|'parcel', placeFallback?:boolean}} o
+   */
+  async function geocode(query, o = {}) {
+    if (!key) return { found: false, unavailable: true, message: opts.offline ? OFFLINE_MESSAGE : NO_KEY_MESSAGE };
+    const input = clean(query);
+    if (!input) return { found: false, message: '주소를 입력하세요.' };
+    const type = ['road', 'parcel'].includes(String(o.type || '').toLowerCase()) ? String(o.type).toLowerCase() : 'auto';
+
+    const { address, prefixed, otherRegion } = withJejuPrefix(input);
+    const order = type === 'road' ? ['ROAD'] : type === 'parcel' ? ['PARCEL'] : ['ROAD', 'PARCEL'];
+    const tried = [];
+    let lastErr = null;
+    for (const t of order) {
+      tried.push(t);
+      const g = await geocodeOne(address, t);
+      if (g.ok) {
+        const res = { found: true, input, query: address, prefixedJeju: !!prefixed, matchType: t === 'ROAD' ? 'road' : 'parcel', matchTypeKo: t === 'ROAD' ? '도로명주소' : '지번주소', address: g.normalized, lat: g.lat, lng: g.lng, inJeju: inJeju(g.lat, g.lng), tried };
+        if (res.inJeju) return res;
+        // 제주 밖 결과면 다음 방식으로 계속 시도하고, 끝내 없으면 이 결과를 경고와 함께 돌려줌
+        lastErr = { outside: res };
+        continue;
+      }
+      if (g.error) { lastErr = { error: g.error }; if (g.fatal && !g.notFound) break; }
+    }
+    if (o.placeFallback !== false && !(lastErr && lastErr.error && lastErr.error.code !== 'NOT_FOUND' && ['INVALID_KEY', 'INCORRECT_KEY', 'OVER_REQUEST_LIMIT'].includes(lastErr.error.code))) {
+      tried.push('PLACE');
+      const p = await searchPlace(input.includes('제주') ? input : '제주 ' + input);
+      if (p.ok) {
+        const jeju = p.list.filter((x) => inJeju(x.lat, x.lng));
+        const best = jeju[0] || p.list[0];
+        const res = { found: true, input, query: input, matchType: 'place', matchTypeKo: '장소(관심지점)', name: best.title, address: best.road || best.parcel, lat: best.lat, lng: best.lng, inJeju: inJeju(best.lat, best.lng), candidates: (jeju.length ? jeju : p.list).slice(0, 5), tried };
+        return res;
+      }
+      if (p.error && !lastErr?.error) lastErr = { error: p.error };
+    }
+    if (lastErr?.outside) { const res = { ...lastErr.outside, warning: '제주 지역 밖의 좌표입니다. 주소를 다시 확인하세요.' }; return res; }
+    if (lastErr?.error) return { found: false, input, tried, error: lastErr.error, message: `브이월드 오류(${lastErr.error.code}): ${lastErr.error.ko}` };
+    return { found: false, input, tried, message: `'${input}' 주소나 장소를 찾지 못했습니다. 도로명+건물번호(예: 제주시 문연로 6) 또는 지번(예: 제주시 연동 312-1)으로 입력해 보세요.` };
+  }
+
+  return { available: !!key, geocode };
+}
+
 // ───── raptor.mjs ─────
 // raptor.mjs — RAPTOR(Round-bAsed Public Transit Optimized Router) 최단시간 경로 탐색
 // Delling, Pajor, Werneck (2012). 시뮬레이터에 내장된 실제 운행(trip)별 정류장 통과 시각을 그대로 사용합니다.
@@ -187,6 +340,7 @@ function raptor(idx, q) {
 //
 // 데이터는 scripts/extract.mjs 가 시뮬레이션 HTML에서 뽑은 JSON입니다. 없는 값은 만들지 않습니다.
 // (요금, 실시간 도착정보, 공식 배차간격 원자료는 HTML에 없으므로 제공하지 않습니다.)
+
 
 
 // ───────────────────────── 데이터 로더 ─────────────────────────
@@ -388,15 +542,29 @@ function createBus(opts = {}) {
     return raptorIdx.get(day);
   }
   const COORD = /^\s*(-?\d{1,3}\.\d+)\s*[,\s]\s*(-?\d{1,3}\.\d+)\s*$/;
+  // 주소처럼 보이고 정류장 이름과 맞지 않으면 지오코더로 좌표를 구합니다(지오코더가 설정된 경우).
+  async function geocodeIfAddress(spec) {
+    if (typeof spec !== 'string' || !looksLikeAddress(spec)) return null;
+    const m = await matchStops(spec, { limit: 1 });
+    if (m.length && m[0].score >= 80) return null; // 정류장 이름이 우선
+    if (!api.geocoder) return { error: `'${spec}' 은(는) 주소로 보이지만, 이 환경에서는 주소를 좌표로 바꿀 수 없습니다(주소 변환은 서버에 브이월드 키가 설정된 경우에만 됩니다). 정류장 이름이나 "위도,경도"로 입력하세요.` };
+    const g = await api.geocoder.geocode(spec);
+    if (!g.found) return { error: g.message };
+    if (!g.inJeju) return { error: `'${spec}' 의 좌표(${g.lat}, ${g.lng})가 제주 지역 밖입니다.` };
+    return { coord: { lat: g.lat, lng: g.lng }, geocoded: { input: spec, address: g.address || g.name, name: g.name, matchType: g.matchType, matchTypeKo: g.matchTypeKo, lat: g.lat, lng: g.lng } };
+  }
   async function resolveEndpoint(spec, idx, accessMeters, speed) {
-    let c = null;
+    let c = null, geocoded = null;
+    const ga = await geocodeIfAddress(spec);
+    if (ga?.error) return { label: String(spec), kind: 'address', stops: [], error: ga.error };
+    if (ga) { spec = ga.coord; geocoded = ga.geocoded; }
     if (spec && typeof spec === 'object' && Number.isFinite(+spec.lat) && Number.isFinite(+(spec.lng ?? spec.lon))) c = { lat: +spec.lat, lng: +(spec.lng ?? spec.lon) };
     else if (typeof spec === 'string' && COORD.test(spec)) { const m = spec.match(COORD); c = { lat: +m[1], lng: +m[2] }; }
     if (c) {
       const res = [];
       for (let i = 0; i < idx.n; i++) { if (Math.abs(idx.lat[i] - c.lat) > 0.01 || Math.abs(idx.lon[i] - c.lng) > 0.012) continue; const d = haversine(c.lat, c.lng, idx.lat[i], idx.lon[i]); if (d <= accessMeters) res.push({ i, meters: Math.round(d), min: d / speed }); }
       res.sort((a, b) => a.meters - b.meters);
-      return { label: `(${c.lat}, ${c.lng})`, kind: 'coord', center: c, stops: res.slice(0, 12) };
+      return { label: geocoded ? `${geocoded.input} (주소→좌표 ${c.lat}, ${c.lng})` : `(${c.lat}, ${c.lng})`, kind: geocoded ? 'address' : 'coord', center: c, stops: res.slice(0, 12), ...(geocoded ? { geocoded } : {}) };
     }
     // 이름이 같거나 앞부분이 같은(≥80점) 정류장 중, 노선이 많이 서는 상위 6개 이름 묶음(같은 이름·끝 숫자만 다른 정류장은 한 묶음)
     const all = await matchStops(spec, { limit: 60 });
@@ -532,6 +700,7 @@ function createBus(opts = {}) {
       const speed = (walkSpeedKmh * 1000) / 60; // m/분
       const idx = await getRaptorIndex(dayUsed);
       const F = await resolveEndpoint(from, idx, accessMeters, speed), T = await resolveEndpoint(to, idx, accessMeters, speed);
+      if (F.error || T.error) return { found: false, message: F.error || T.error };
       if (!F.stops.length || !T.stops.length) return { found: false, message: `${!F.stops.length ? `출발지 '${from}'` : `도착지 '${to}'`}에 해당하는, 운행표에 있는 정류장을 찾지 못했습니다.` };
       const targets = T.stops.map((x) => ({ stop: x.i, egress: x.min }));
       const run = (t0) => raptor(idx, { sources: F.stops.map((x) => ({ stop: x.i, time: t0 + x.min })), targets, maxTransfers: Math.min(+maxTransfers, 6), buffer: +transferBufferMin, walkSpeed: speed, maxWalk: +maxWalkMeters })
@@ -541,6 +710,8 @@ function createBus(opts = {}) {
       const first = run(dep).filter((j) => j.legs.length);
       const out = { found: first.length > 0, day: dayUsed, depart: fmtTime(dep), from: { query: F.label, stops: (F.matched || F.stops.map((x) => S.stopById.get(idx.stopIds[x.i]).name)).slice(0, 6) }, to: { query: T.label, stops: (T.matched || T.stops.map((x) => S.stopById.get(idx.stopIds[x.i]).name)).slice(0, 6) },
         settings: { maxTransfers: Math.min(+maxTransfers, 6), maxWalkMeters: +maxWalkMeters, walkSpeedKmh: +walkSpeedKmh, transferBufferMin: +transferBufferMin, accessMeters: F.kind === 'coord' || T.kind === 'coord' ? +accessMeters : undefined } };
+      if (F.geocoded) out.from.geocoded = F.geocoded;
+      if (T.geocoded) out.to.geocoded = T.geocoded;
       if (!first.length) { out.message = `${DAY_KO[dayUsed]} ${fmtTime(dep)} 이후 ${maxTransfers}회 이하 환승으로 갈 수 있는 경로를 찾지 못했습니다. (운행이 끝났거나, 데이터의 정류장이 이어지지 않을 수 있습니다)`; out.journeys = []; out.later = []; return out; }
       out.journeys = first.map(clean);
       // 이후 출발 편: 가장 빠른 경로의 첫 승차 시각 뒤로 다시 탐색(프로파일 방식)
@@ -650,8 +821,15 @@ function createBus(opts = {}) {
       return { found: true, matchedFrom: ma.slice(0, 5).map((m) => m.stop.name), matchedTo: mb.slice(0, 5).map((m) => m.stop.name), count: out.length, transfers: out, note: '환승 대기시간은 계산하지 않았습니다. 시각은 get_schedule 로 확인하세요.' };
     },
 
-    async nearestStops({ lat, lng, radiusMeters = 500, limit = 5, includeUnserved = false, includeDrt = false } = {}) {
+    async nearestStops({ lat, lng, address, radiusMeters = 500, limit = 5, includeUnserved = false, includeDrt = false } = {}) {
       await ready();
+      let geocoded;
+      if (address && !(Number.isFinite(+lat) && Number.isFinite(+lng))) {
+        if (!api.geocoder) return { found: false, message: '주소로 찾기는 서버에 브이월드 키가 설정된 경우에만 됩니다. 위도(lat)와 경도(lng)를 입력하세요.' };
+        const g = await api.geocoder.geocode(address);
+        if (!g.found) return { found: false, message: g.message };
+        lat = g.lat; lng = g.lng; geocoded = { input: address, address: g.address || g.name, matchType: g.matchType, lat: g.lat, lng: g.lng, inJeju: g.inJeju };
+      }
       if (!Number.isFinite(+lat) || !Number.isFinite(+lng)) return { found: false, message: '위도(lat)와 경도(lng)가 필요합니다.' };
       lat = +lat; lng = +lng;
       const pool = includeUnserved ? S.stops : S.stops.filter((s) => s.served);
@@ -664,7 +842,7 @@ function createBus(opts = {}) {
         const dr = (await load('drt')).map((x) => ({ x, d: haversine(lat, lng, x.lat, x.lon) })).filter((e) => e.d <= radiusMeters).sort((a, b) => a.d - b.d).slice(0, limit);
         drtStops = dr.map(({ x, d }) => ({ ...x, distanceMeters: Math.round(d) }));
       }
-      return { found: true, center: { lat, lng }, radiusMeters, count: stops.length, stops, ...(drtStops ? { drtStops } : {}) };
+      return { found: true, center: { lat, lng }, ...(geocoded ? { geocoded } : {}), radiusMeters, count: stops.length, stops, ...(drtStops ? { drtStops } : {}) };
     },
 
     /** 시간표: 노선(+정류장) 기준 첫차·막차·운행횟수·배차간격(계산값)·시각표 */
@@ -703,6 +881,14 @@ function createBus(opts = {}) {
     },
 
   };
+  /** 주소/장소 → 좌표 + 근처 정류장 */
+  api.geocodeAddress = async ({ address, type = 'auto', radiusMeters = 500, limit = 5 } = {}) => {
+    if (!api.geocoder) return { found: false, message: '주소→좌표 변환은 서버(Cloudflare Worker 또는 키가 설정된 stdio 서버)에서만 됩니다. 브라우저 오프라인 데이터로는 주소를 좌표로 바꿀 수 없습니다. 정류장 이름이나 "위도,경도"로 입력하세요.' };
+    const g = await api.geocoder.geocode(address, { type });
+    if (!g.found) return g;
+    const near = await api.nearestStops({ lat: g.lat, lng: g.lng, radiusMeters, limit });
+    return { ...g, nearestStops: near.stops || [] };
+  };
   api.matchStops = matchStops;
   /** (Worker 시작 시) 경로탐색 색인을 미리 만들어 첫 요청 지연/CPU 를 없앱니다 */
   api.warm = async () => { await getRaptorIndex('weekday'); await getRaptorIndex('weekend'); };
@@ -740,6 +926,16 @@ const formatters = {
   routesAtStop(r) {
     if (!r.found) return r.message;
     return `'${nameList(r.matchedStops.map((s) => s.name), 3)}' 정류장을 지나는 노선 ${r.routeCount}개:\n` + r.routes.map((x) => `- ${x.route}번 [${x.type}] → ${nameList(x.toward, 3) || '종점'}`).join('\n') + '\n' + STOP_NOTE;
+  },
+  geocodeAddress(r) {
+    if (!r.found) return r.message;
+    const head = r.matchType === 'place' ? `${r.input} → 장소 '${r.name}'${r.address ? ` (${r.address})` : ''}` : `${r.input} → ${r.address}`;
+    let t = `${head}\n좌표: 위도 ${r.lat}, 경도 ${r.lng} (${r.matchTypeKo})`;
+    if (!r.inJeju) t += '\n⚠ 제주 지역 밖의 좌표입니다.';
+    if (r.candidates?.length > 1) t += '\n다른 후보: ' + r.candidates.slice(1, 4).map((c) => `${c.title}(${c.lat}, ${c.lng})`).join(', ');
+    if (r.nearestStops?.length) t += '\n근처 정류장:\n' + r.nearestStops.map((s) => `- ${s.name} ${s.distanceMeters}m · 노선 ${nameList(s.routes, 10) || '없음'}`).join('\n');
+    else t += '\n근처(기본 500m) 정류장이 없습니다.';
+    return t;
   },
   planTrip(r) {
     if (!r.found) return r.message;
@@ -783,6 +979,7 @@ const formatters = {
 // ───── ask.mjs ─────
 // ask.mjs — 한국어 질문을 간단한 규칙으로 해석해 jeju-bus 함수로 연결합니다 (LLM 없음).
 
+
 const ASK_EXAMPLES = [
   '202번 노선 정류장',
   '제주시청에서 중문 가는 가장 빠른 길',
@@ -794,6 +991,7 @@ const ASK_EXAMPLES = [
   '제주시청 근처 정류장',
   '33.4996, 126.5312 근처 정류장',
   '121번 운수사',
+  '제주시 문연로 6에서 중문 가는 가장 빠른 길',
 ];
 
 const NEAR = /(근처|주변|가까운|인근)/;
@@ -860,6 +1058,19 @@ async function ask(bus, question) {
     const data = await fn(params);
     return { intent, params, data, text: formatters[fnName](data) };
   };
+
+  // 주소 → 좌표
+  if (looksLikeAddress(q.replace(/\s*(좌표|위도|경도|위치)\s*$/, '')) && /(좌표|위도|경도|위치)\s*(알려|은|는|이|가)?\s*$/.test(q)) {
+    const address = q.replace(/\s*(의)?\s*(좌표|위도|경도|위치)\s*(알려|은|는|이|가)?\s*$/, '').trim();
+    return done('geocode_address', { address }, 'geocodeAddress', (p) => bus.geocodeAddress(p));
+  }
+  if (NEAR.test(q)) {
+    const addr = cleanPlace(q.replace(NEAR, ' ').replace(/(있는|가장|제일)/g, ' '));
+    if (looksLikeAddress(addr)) {
+      const data = await bus.nearestStops({ address: addr, radiusMeters: 500, limit: 6 });
+      return { intent: 'nearest_stops', params: { address: addr }, data, text: (data.found ? `'${addr}' 기준\n` : '') + formatters.nearestStops(data) };
+    }
+  }
 
   // 좌표 근처 정류장
   const co = q.match(/(3[3-4]\.\d+)\s*[,\s/]\s*(12[5-7]\.\d+)/);
@@ -989,8 +1200,14 @@ const TOOLS = [
   {
     name: 'plan_trip', title: '최단시간 길 안내 (RAPTOR)',
     description: '출발지에서 도착지까지 가장 빨리 도착하는 버스 경로를 RAPTOR 알고리즘으로 계산합니다. 시뮬레이터에 내장된 실제 운행표(정류장별 통과 시각)를 쓰고, 300m 이내 정류장 사이 도보 환승과 환승 여유(기본 2분)를 반영합니다. 도착시각·환승횟수 파레토 최적 경로(탑승·하차 정류장과 시각, 도보, 대기시간)와 이후 출발 편을 돌려줍니다. from/to 는 정류장 이름(부분 일치) 또는 "위도,경도". depart 를 생략하면 지금(Asia/Seoul) 기준입니다. 운행표에 있는 정류장만 경로에 쓰입니다.',
-    inputSchema: { type: 'object', properties: { from: S('출발지: 정류장 이름 또는 "위도,경도" (예: 제주시청, "33.4996,126.5312")'), to: S('도착지: 정류장 이름 또는 "위도,경도"'), depart: S('출발 시각 HH:MM (생략하면 현재 시각, 한국 시간)'), day: DAY, maxTransfers: N('최대 환승 횟수(기본 3, 최대 6)'), maxWalkMeters: N('환승 도보 허용 거리 m(기본 300)'), accessMeters: N('좌표 입력 시 출발·도착 정류장까지 도보 반경 m(기본 500)'), walkSpeedKmh: N('도보 속도 km/h(기본 4.5)'), transferBufferMin: N('버스 환승 최소 여유 분(기본 2)'), count: N('이후 출발 편 개수(기본 2, 0~8)') }, required: ['from', 'to'] },
+    inputSchema: { type: 'object', properties: { from: S('출발지: 정류장 이름, "위도,경도", 또는 주소(예: 제주시청, "33.4996,126.5312", "제주시 문연로 6")'), to: S('도착지: 정류장 이름, "위도,경도", 또는 주소'), depart: S('출발 시각 HH:MM (생략하면 현재 시각, 한국 시간)'), day: DAY, maxTransfers: N('최대 환승 횟수(기본 3, 최대 6)'), maxWalkMeters: N('환승 도보 허용 거리 m(기본 300)'), accessMeters: N('좌표 입력 시 출발·도착 정류장까지 도보 반경 m(기본 500)'), walkSpeedKmh: N('도보 속도 km/h(기본 4.5)'), transferBufferMin: N('버스 환승 최소 여유 분(기본 2)'), count: N('이후 출발 편 개수(기본 2, 0~8)') }, required: ['from', 'to'] },
     run: async (bus, a) => { const d = await bus.planTrip(a); return { data: d, text: formatters.planTrip(d) }; },
+  },
+  {
+    name: 'geocode_address', title: '주소 → 좌표 변환 (브이월드)',
+    description: '도로명주소·지번주소(또는 장소 이름)를 위도·경도로 바꾸고, 그 근처 버스 정류장을 알려줍니다. 서버에 브이월드 인증키가 설정되어 있어야 합니다(사용자 키는 필요 없음). 예: "제주시 문연로 6", "제주시 연동 312-1". 지역명이 없으면 제주특별자치도로 보고 찾습니다.',
+    inputSchema: { type: 'object', properties: { address: S('주소 또는 장소 이름 (예: 제주시 문연로 6)'), type: { type: 'string', enum: ['auto', 'road', 'parcel'], description: 'auto(기본): 도로명주소 → 지번주소 → 장소 검색 순서로 시도, road: 도로명주소만, parcel: 지번주소만' }, radiusMeters: N('근처 정류장 반경 m(기본 500)'), limit: N('근처 정류장 최대 개수(기본 5)') }, required: ['address'] },
+    run: async (bus, a) => { const d = await bus.geocodeAddress(a); return { data: d, text: formatters.geocodeAddress(d) }; },
   },
   {
     name: 'find_direct_routes', title: '직행 노선 찾기 (A → B, 보조)',
@@ -1006,8 +1223,8 @@ const TOOLS = [
   },
   {
     name: 'nearest_stops', title: '좌표 근처 정류장',
-    description: '위도·경도 근처의 정류장을 가까운 순서로 알려줍니다(제주도 좌표: 위도 33.1~33.6, 경도 126.1~127.0).',
-    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: ['lat', 'lng'] },
+    description: '위도·경도(또는 주소) 근처의 정류장을 가까운 순서로 알려줍니다(제주도 좌표: 위도 33.1~33.6, 경도 126.1~127.0).',
+    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), address: S('주소(위도·경도 대신, 서버에 브이월드 키가 설정된 경우)'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: [] },
     run: async (bus, a) => { const d = await bus.nearestStops(a); return { data: d, text: formatters.nearestStops(d) }; },
   },
   {
@@ -1129,5 +1346,5 @@ class McpHttpClient {
   async callToolText(name, args) { const r = await this.callTool(name, args); return r.content.map((c) => c.text).join('\n'); }
 }
 
-global.JejuBus = { buildRaptorIndex, raptor, bundleLoader, urlLoader, haversine, fmtTime, parseTime, todayDayType, nowSeoul, createBus, STOP_NOTE, formatters, ASK_EXAMPLES, ask, helpText, SERVER_INFO, SUPPORTED_PROTOCOLS, INSTRUCTIONS, TOOLS, toolListForMcp, callTool, handleRpc, McpHttpClient };
+global.JejuBus = { DEFAULT_DOMAIN, GEOCODE_URL, SEARCH_URL, JEJU_BBOX, JEJU_SEARCH_BBOX_STR, inJeju, NO_KEY_MESSAGE, OFFLINE_MESSAGE, looksLikeAddress, withJejuPrefix, createGeocoder, buildRaptorIndex, raptor, bundleLoader, urlLoader, haversine, fmtTime, parseTime, todayDayType, nowSeoul, createBus, STOP_NOTE, formatters, ASK_EXAMPLES, ask, helpText, SERVER_INFO, SUPPORTED_PROTOCOLS, INSTRUCTIONS, TOOLS, toolListForMcp, callTool, handleRpc, McpHttpClient };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

@@ -17,8 +17,8 @@ test('데이터 파일·오프라인 번들에 승차 인원이 없다', () => {
   const meta = JSON.parse(fs.readFileSync(path.join(root, 'docs/data/meta.json'), 'utf8'));
   assert.ok(!('hasRidership' in meta) && !('ridershipMonths' in meta));
 });
-test('도구 목록에 승차 인원 도구가 없고 12개다', async () => {
-  assert.equal(TOOLS.length, 12);
+test('도구 목록에 승차 인원 도구가 없고 지오코딩 포함 13개다', async () => {
+  assert.equal(TOOLS.length, 13);
   assert.ok(!TOOLS.some((t) => /ridership/i.test(t.name)));
   const bus = makeBus();
   const { callTool } = await import('../docs/lib/mcp-tools.mjs');
