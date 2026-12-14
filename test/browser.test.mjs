@@ -11,8 +11,13 @@ const dom = (qs) => execFileSync(chrome, ['--headless=new', '--no-sandbox', '--d
 const field = (html, id) => (html.match(new RegExp(`id="${id}"[^>]*>([\\s\\S]*?)</`)) || [])[1] || '';
 const dec = (s) => s.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
 
-test('file:// 오프라인 데이터로 답한다', { skip: !chrome && 'Chrome 없음' }, () => {
+test('file:// 로 열어도 답한다 (config.js 의 MCP 주소로 연결, 안 되면 오프라인 데이터)', { skip: !chrome && 'Chrome 없음' }, () => {
   const html = dom('?ask=' + encodeURIComponent('제주시청에서 중문 가는 버스'));
+  assert.match(field(html, 'meta'), /MCP 서버|오프라인 데이터/);
+  assert.match(dec(field(html, 'out')), /최단시간 경로/);
+});
+test('MCP 주소에 접속할 수 없으면 file:// 에서 오프라인 데이터로 대신 답한다', { skip: !chrome && 'Chrome 없음' }, () => {
+  const html = dom('?mcp=' + encodeURIComponent('http://127.0.0.1:9/mcp') + '&ask=' + encodeURIComponent('제주시청에서 중문 가는 버스'));
   assert.match(field(html, 'meta'), /오프라인 데이터/);
   assert.match(dec(field(html, 'out')), /최단시간 경로/);
 });

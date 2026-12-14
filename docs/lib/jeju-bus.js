@@ -786,6 +786,7 @@ const formatters = {
 const ASK_EXAMPLES = [
   '202번 노선 정류장',
   '제주시청에서 중문 가는 가장 빠른 길',
+  '평일 9시에 제주시청에서 중문 가는 가장 빠른 길',
   '9시에 공항에서 성산 가려면',
   '제주시청에서 중문 직행 버스',
   '제주공항 지나는 버스',
@@ -802,10 +803,26 @@ const KW_SCHED_G = new RegExp(KW_SCHED.source + '|시간|출발|도착|차', 'g'
 const KW_OPER = /(운수|업체|회사|전화|연락처|버스\s*회사)/;
 const PASS = /(지나|경유|정차|서는|들르|다니|도는|통과|오는|가는)/;
 
-function detectDay(q) {
-  if (/(평일|주중)/.test(q)) return 'weekday';
-  if (/(주말|휴일|공휴일|토요일|일요일|토\s*,?\s*일)/.test(q)) return 'weekend';
-  return undefined;
+// 요일 표현: 앞뒤가 공백·문장 경계이거나 조사가 붙어야 하고, 단어 일부(예: '제주중앙…' 안의 '주중')는 건드리지 않습니다.
+const DAY_WORD = /(?:^|(?<=[\s,]))(평일|주중|주말|휴일|공휴일|토요일|일요일|토\s*[\/·,]\s*일|토\s*,?\s*일요일|주말\s*[·,\/]\s*공휴일)(?:에|엔|날|에는|의|은|는|이|가)?(?=$|[\s,]|[^\p{L}\p{N}])/gu;
+const REL_WORD = /(?:^|(?<=[\s,]))(오늘|내일|모레)(?:에|엔|날|에는|은|는)?(?=$|[\s,]|[^\p{L}\p{N}])/gu;
+const seoulWeekday = (d) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', weekday: 'short' }).format(d);
+const isWeekendName = (w) => w === 'Sat' || w === 'Sun';
+
+/** 질문에서 요일·날짜 표현을 찾아 day 를 정하고, 그 표현을 지운 문장을 돌려줍니다. */
+function extractDay(q, now = new Date()) {
+  let day, s = q;
+  const days = [...q.matchAll(DAY_WORD)].map((m) => m[1]);
+  if (days.length) day = /^(평일|주중)/.test(days[0]) ? 'weekday' : 'weekend';
+  s = s.replace(DAY_WORD, ' ');
+  const rel = [...s.matchAll(REL_WORD)].map((m) => m[1]);
+  if (rel.length) {
+    const offset = rel[0] === '내일' ? 1 : rel[0] === '모레' ? 2 : 0;
+    const d = new Date(now.getTime() + offset * 86400000);
+    if (!day || offset > 0) day = isWeekendName(seoulWeekday(d)) ? 'weekend' : 'weekday';
+  }
+  s = s.replace(REL_WORD, ' ');
+  return { day, rest: s.replace(/\s+/g, ' ').trim() };
 }
 function detectTime(q) {
   let m = q.match(/(\d{1,2}):(\d{2})/);
@@ -819,6 +836,9 @@ function detectTime(q) {
   }
   return { after: undefined, rest: q };
 }
+// 정류장 이름이 아닌 덧말(질문 앞뒤의 군더더기). 앞뒤가 공백·경계일 때만 지웁니다.
+const FILLER = /(?:^|(?<=\s))(지금|현재|이번|당장|바로|혹시|제발|좀|제가|저는|나는|그럼|그러면)(?=$|\s)/g;
+const stripFillers = (s) => s.replace(FILLER, ' ').replace(/\s+/g, ' ').trim();
 const stripJunk = (s) => s
   .replace(/(알려\s*줘요?|알려\s*주세요|알려|가르쳐\s*줘|찾아\s*줘요?|찾아\s*주세요|보여\s*줘|궁금(해요?|합니다)?|있나요|있어요?|뭐야|뭐예요|뭔가요|어떻게|어디|좀|혹시|제발)/g, ' ')
   .replace(/[?？!.~]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -833,9 +853,9 @@ function cleanPlace(s) {
 async function ask(bus, question) {
   const original = String(question ?? '').trim();
   if (!original) return { intent: 'help', params: {}, text: helpText(), data: null };
-  const day = detectDay(original);
-  const { after, rest } = detectTime(original);
-  const q = rest.replace(/\s+/g, ' ').trim();
+  const { day, rest: noDay } = extractDay(original);
+  const { after, rest } = detectTime(noDay);
+  const q = stripFillers(rest).replace(/\s+/g, ' ').trim();
   const done = async (intent, params, fnName, fn) => {
     const data = await fn(params);
     return { intent, params, data, text: formatters[fnName](data) };
@@ -851,7 +871,7 @@ async function ask(bus, question) {
   if (route && !/에서|부터|→|->/.test(q.replace(route, ''))) {
     if (KW_OPER.test(q)) return done('get_route', { route }, 'getRoute', (p) => bus.getRoute({ ...p, day }));
     if (KW_SCHED.test(q)) {
-      const leftover = cleanPlace(q.replace(rm[0], ' ').replace(KW_SCHED_G, ' ').replace(/(평일|주중|주말|휴일|공휴일|토요일|일요일)/g, ' ').replace(/(에서|에|의|는|은|이|가)(\s|$)/g, ' '));
+      const leftover = cleanPlace(q.replace(rm[0], ' ').replace(KW_SCHED_G, ' ').replace(/(에서|에|의|는|은|이|가)(\s|$)/g, ' '));
       const params = { route, ...(leftover.length >= 2 ? { stop: leftover } : {}), ...(day ? { day } : {}), ...(after ? { after } : {}) };
       return done('get_schedule', params, 'getSchedule', (p) => bus.getSchedule(p));
     }

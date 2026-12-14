@@ -5,8 +5,8 @@
 
 | 쓰는 방법 | 설명 |
 |---|---|
-| **Cloudflare Worker (원격 MCP)** | `https://jeju-bus-mcp.<계정>.workers.dev/mcp` — Streamable HTTP, CORS 전체 허용(`Origin: null` 포함). 주 사용 방식 |
-| 로컬 stdio MCP | `npx github:<계정>/jeju-bus-mcp` — Claude Desktop / Cursor 에 연결 |
+| **Cloudflare Worker (원격 MCP)** | `https://jeju-bus-mcp.hjs1118.workers.dev/mcp` — Streamable HTTP, CORS 전체 허용(`Origin: null` 포함). 주 사용 방식 |
+| 로컬 stdio MCP | `npx github:1hjs1118/jeju-bus-mcp` — Claude Desktop / Cursor 에 연결 |
 | 브라우저 라이브러리 | `docs/lib/jeju-bus.js` (`<script src>`, file:// 가능) 또는 `jeju-bus.mjs` (ES 모듈) |
 | 데모 페이지 | `docs/index.html` — 질문 상자. Worker 주소가 있으면 MCP로, 없으면 오프라인 데이터로 답함 |
 
@@ -82,18 +82,18 @@ test/                 node:test (라이브러리·RAPTOR 오라클·Worker·stdi
 
 **방법 A — 내 PC에서 직접 (가장 간단)**
 ```bash
-git clone https://github.com/<계정>/jeju-bus-mcp && cd jeju-bus-mcp
+git clone https://github.com/1hjs1118/jeju-bus-mcp && cd jeju-bus-mcp
 npm install
 npx wrangler login          # 브라우저로 Cloudflare 로그인 (무료 계정)
-npx wrangler deploy         # → https://jeju-bus-mcp.<서브도메인>.workers.dev
+npx wrangler deploy         # → https://jeju-bus-mcp.hjs1118.workers.dev
 ```
 
 **방법 B — GitHub 연결(push 하면 자동 배포)**: Cloudflare 대시보드 → Workers & Pages → Create → *Import a repository* → `jeju-bus-mcp` 선택. Root directory `/`(기본), Build command 비움, Deploy command `npx wrangler deploy`.
 
 배포 확인:
 ```bash
-curl https://jeju-bus-mcp.<서브도메인>.workers.dev/health
-curl -X POST https://jeju-bus-mcp.<서브도메인>.workers.dev/mcp -H 'Content-Type: application/json' \
+curl https://jeju-bus-mcp.hjs1118.workers.dev/health
+curl -X POST https://jeju-bus-mcp.hjs1118.workers.dev/mcp -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_trip","arguments":{"from":"제주공항","to":"성산","depart":"09:00"}}}'
 ```
 배포한 주소로 데모를 열면(같은 주소 `/`) 자동으로 `/mcp` 에 연결됩니다. 로컬 HTML 에서는 `docs/config.js` 의 `mcpUrl` 에 주소를 넣거나 `index.html?mcp=https://…/mcp` 로 엽니다.
@@ -105,7 +105,7 @@ Worker 는 `Access-Control-Allow-Origin: *`, `OPTIONS` 사전요청 응답, `Mcp
 ```html
 <script src="docs/lib/jeju-bus.js"></script>
 <script>
-  const c = new JejuBus.McpHttpClient('https://jeju-bus-mcp.<서브도메인>.workers.dev/mcp');
+  const c = new JejuBus.McpHttpClient('https://jeju-bus-mcp.hjs1118.workers.dev/mcp');
   c.callToolText('plan_trip', { from: '제주시청', to: '중문', depart: '09:00' }).then(console.log);
 </script>
 ```
@@ -115,15 +115,15 @@ Worker 는 `Access-Control-Allow-Origin: *`, `OPTIONS` 사전요청 응답, `Mcp
 
 ```jsonc
 // Claude Desktop (claude_desktop_config.json) — 로컬 stdio
-{ "mcpServers": { "jeju-bus": { "command": "npx", "args": ["-y", "github:<계정>/jeju-bus-mcp"] } } }
+{ "mcpServers": { "jeju-bus": { "command": "npx", "args": ["-y", "github:1hjs1118/jeju-bus-mcp"] } } }
 // Claude Desktop — 원격(Worker)을 mcp-remote 로
-{ "mcpServers": { "jeju-bus-remote": { "command": "npx", "args": ["-y", "mcp-remote", "https://jeju-bus-mcp.<서브도메인>.workers.dev/mcp"] } } }
+{ "mcpServers": { "jeju-bus-remote": { "command": "npx", "args": ["-y", "mcp-remote", "https://jeju-bus-mcp.hjs1118.workers.dev/mcp"] } } }
 // Cursor (.cursor/mcp.json) — 원격 URL 직접
-{ "mcpServers": { "jeju-bus": { "url": "https://jeju-bus-mcp.<서브도메인>.workers.dev/mcp" } } }
+{ "mcpServers": { "jeju-bus": { "url": "https://jeju-bus-mcp.hjs1118.workers.dev/mcp" } } }
 ```
 
 ## 3) (선택) GitHub Pages
-Worker 없이 정적 데모만 올리려면 저장소 Settings → Pages → Source 를 **GitHub Actions** 로 하고 `.github/workflows/pages.yml` 을 사용하세요(`docs/` 게시). Pages 는 `Access-Control-Allow-Origin: *` 로 응답하므로 `createBus({ baseUrl: 'https://<계정>.github.io/jeju-bus-mcp/data/' })` 로 JSON 을 불러다 쓸 수도 있습니다. 이 경우 MCP 는 아니고 라이브러리 방식입니다.
+Worker 없이 정적 데모만 올리려면 저장소 Settings → Pages → Source 를 **GitHub Actions** 로 하고 `.github/workflows/pages.yml` 을 사용하세요(`docs/` 게시). Pages 는 `Access-Control-Allow-Origin: *` 로 응답하므로 `createBus({ baseUrl: 'https://1hjs1118.github.io/jeju-bus-mcp/data/' })` 로 JSON 을 불러다 쓸 수도 있습니다. 이 경우 MCP 는 아니고 라이브러리 방식입니다.
 
 ## 개발·테스트
 ```bash
