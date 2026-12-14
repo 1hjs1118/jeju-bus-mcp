@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "jeju-bus": {
+      "command": "npx",
+      "args": ["-y", "github:<GitHub계정>/jeju-bus-mcp"]
+    },
+    "jeju-bus-remote": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://jeju-bus-mcp.<계정>.workers.dev/mcp"]
+    }
+  }
+}

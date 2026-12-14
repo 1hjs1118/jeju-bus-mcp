@@ -1,0 +1,12 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci || npm install
+      - run: npm test   # 브라우저·Worker(HTTP) 테스트는 환경에 없으면 자동으로 건너뜁니다
+      - run: npx wrangler deploy --dry-run   # 번들 크기 검증

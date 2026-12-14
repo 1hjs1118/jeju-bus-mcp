@@ -1,0 +1,11 @@
+{
+  // 배포: 저장소 루트에서  npx wrangler deploy
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jeju-bus-mcp",
+  "main": "worker/src/index.js",
+  "compatibility_date": "2025-09-01",
+  // docs/ (데모 페이지·데이터·브라우저 라이브러리)를 같은 Worker 주소에서 정적 파일로도 제공합니다.
+  // 필요 없으면 이 블록을 지워도 /mcp 는 그대로 동작합니다.
+  "assets": { "directory": "docs", "binding": "ASSETS" },
+  "observability": { "enabled": false }
+}

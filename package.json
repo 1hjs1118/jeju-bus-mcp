@@ -1,0 +1,23 @@
+{
+  "name": "jeju-bus-mcp",
+  "version": "0.1.0",
+  "description": "제주 버스 노선·정류장·시간표 MCP 서버 (Cloudflare Worker / stdio / 브라우저 라이브러리)",
+  "type": "module",
+  "bin": { "jeju-bus-mcp": "server/stdio.mjs" },
+  "files": ["server", "docs/lib", "docs/data", "scripts"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "extract": "node scripts/extract.mjs",
+    "build:global": "node scripts/build-global.mjs",
+    "start": "node server/stdio.mjs",
+    "dev:worker": "wrangler dev",
+    "deploy:worker": "wrangler deploy",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

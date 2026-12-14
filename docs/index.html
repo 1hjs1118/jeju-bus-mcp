@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>제주 버스 노선 질문 데모 (MCP)</title>
+<style>
+  :root { --ink:#152334; --muted:#617083; --line:#dce4ec; --navy:#12304a; --blue:#1f6feb; --soft:#f3f7fa; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#edf3f7; color:var(--ink); font:15px/1.6 Pretendard,"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; }
+  .wrap { max-width:900px; margin:0 auto; padding:20px; }
+  header { background:linear-gradient(120deg,#0d2c46,#17496a 65%,#1b657a); color:#fff; border-radius:18px; padding:22px 26px; }
+  h1 { margin:0 0 4px; font-size:24px; letter-spacing:-.03em; }
+  header p { margin:0; color:#d8e9f3; font-size:13px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:16px; margin-top:14px; box-shadow:0 6px 20px rgba(26,45,64,.07); }
+  label { font-size:12px; font-weight:700; color:#405269; display:block; margin-bottom:4px; }
+  input[type=text], select, textarea { width:100%; font:inherit; padding:9px 11px; border:1px solid #c9d5e0; border-radius:9px; background:#fff; }
+  .row { display:flex; gap:8px; }
+  button { font:inherit; border:0; background:var(--blue); color:#fff; border-radius:9px; padding:9px 16px; font-weight:700; cursor:pointer; white-space:nowrap; }
+  button.ghost { background:var(--soft); color:var(--navy); border:1px solid var(--line); font-weight:600; padding:5px 10px; font-size:13px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  pre { white-space:pre-wrap; word-break:break-word; background:var(--soft); border-radius:10px; padding:12px 14px; margin:0; font:14px/1.6 Pretendard,"Noto Sans KR","Malgun Gothic",monospace; }
+  .status { font-size:12px; color:var(--muted); margin-top:8px; }
+  .badge { display:inline-block; font-size:11px; padding:2px 8px; border-radius:99px; background:#e6f4ea; color:#137333; font-weight:700; }
+  .badge.off { background:#fff4e0; color:#a15c00; }
+  details { margin-top:10px; } summary { cursor:pointer; color:var(--navy); font-weight:700; font-size:13px; }
+  .small { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>제주 버스 노선 질문 데모</h1>
+    <p>MCP 서버(Cloudflare Worker)에 질문을 보냅니다. 서버 주소가 없거나 연결이 안 되면 내려받은 오프라인 데이터로 답합니다. (file:// 로 열어도 동작)</p>
+  </header>
+
+  <div class="card">
+    <label for="mcpUrl">MCP 서버 주소 (비우면 오프라인 데이터 사용)</label>
+    <div class="row">
+      <input id="mcpUrl" type="text" placeholder="https://jeju-bus-mcp.<계정>.workers.dev/mcp" autocomplete="off">
+      <button class="ghost" id="saveUrl" type="button">저장·연결 확인</button>
+    </div>
+    <div class="status"><span id="mode" class="badge off">오프라인 데이터</span> <span id="modeMsg"></span></div>
+  </div>
+
+  <div class="card">
+    <label for="q">질문</label>
+    <div class="row">
+      <input id="q" type="text" value="제주시청에서 중문 가는 버스" autocomplete="off">
+      <button id="go" type="button">물어보기</button>
+    </div>
+    <div class="chips" id="chips"></div>
+  </div>
+
+  <div class="card">
+    <pre id="out">질문을 입력하고 [물어보기]를 누르세요.</pre>
+    <div class="status" id="meta"></div>
+  </div>
+
+  <div class="card">
+    <details id="tools"><summary>MCP 도구 직접 호출</summary>
+      <div class="row" style="margin-top:10px">
+        <select id="toolSel" style="max-width:260px"></select>
+        <button class="ghost" id="callTool" type="button">호출</button>
+      </div>
+      <label for="toolArgs" style="margin-top:8px">인자 (JSON)</label>
+      <textarea id="toolArgs" rows="3">{}</textarea>
+      <p class="small" id="toolDesc"></p>
+    </details>
+  </div>
+  <p class="small">데이터 출처: 제주 버스 시뮬레이터 HTML에 내장된 운행표·정류장 값입니다. 실시간 도착정보·요금은 없으며 공식 시간표가 아닙니다.</p>
+</div>
+
+<script src="config.js"></script>
+<script src="lib/jeju-bus.js"></script><!-- 클래식 스크립트: file:// 에서도 동작 (전역 JejuBus) -->
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const cfg = window.JEJU_BUS_CONFIG || {};
+  const qs = new URLSearchParams(location.search);
+  const sameOrigin = /^https?:$/.test(location.protocol) && /workers\.dev$|localhost|127\.0\.0\.1/.test(location.hostname) ? location.origin + '/mcp' : '';
+  let mcpUrl = qs.get('mcp') || localStorage.getItem('jejuBusMcpUrl') || cfg.mcpUrl || sameOrigin || '';
+  $('mcpUrl').value = mcpUrl;
+
+  let client = null, offlineBus = null, tools = [];
+
+  function loadScript(src) {
+    return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('스크립트를 불러오지 못했습니다: ' + src)); document.head.appendChild(s); });
+  }
+  async function getOfflineBus() {
+    if (!offlineBus) {
+      if (!window.JEJU_BUS_DATA) await loadScript('data/jeju-bus-data.js');
+      offlineBus = JejuBus.createBus({ data: window.JEJU_BUS_DATA });
+    }
+    return offlineBus;
+  }
+  function setMode(online, msg) {
+    $('mode').textContent = online ? 'MCP 서버 연결됨' : '오프라인 데이터';
+    $('mode').className = 'badge' + (online ? '' : ' off');
+    $('modeMsg').textContent = msg || '';
+  }
+  async function connect() {
+    client = null; tools = [];
+    mcpUrl = $('mcpUrl').value.trim();
+    if (!mcpUrl) { setMode(false, 'MCP 서버 주소가 없어 내려받은 데이터로 답합니다.'); await fillTools(); return; }
+    try {
+      const c = new JejuBus.McpHttpClient(mcpUrl);
+      const init = await c.initialize();
+      tools = await c.listTools();
+      client = c;
+      setMode(true, `${init.serverInfo.name} ${init.serverInfo.version} · 도구 ${tools.length}개 · 프로토콜 ${init.protocolVersion}`);
+    } catch (e) {
+      setMode(false, 'MCP 연결 실패(' + e.message + ') → 오프라인 데이터로 대신 답합니다.');
+    }
+    await fillTools();
+  }
+  async function fillTools() {
+    if (!tools.length) tools = JejuBus.TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
+    $('toolSel').innerHTML = tools.map((t) => `<option value="${t.name}">${t.name}</option>`).join('');
+    showToolDesc();
+  }
+  function showToolDesc() {
+    const t = tools.find((x) => x.name === $('toolSel').value);
+    $('toolDesc').textContent = t ? t.description + ' — 인자: ' + Object.keys(t.inputSchema.properties || {}).join(', ') : '';
+  }
+  async function call(name, args) {
+    const t0 = performance.now();
+    if (client) {
+      try {
+        const r = await client.callTool(name, args);
+        return { text: r.content.map((c) => c.text).join('\n'), via: 'MCP 서버', ms: performance.now() - t0, isError: r.isError };
+      } catch (e) { $('modeMsg').textContent = 'MCP 호출 실패(' + e.message + ') → 오프라인 데이터로 대신 답했습니다.'; }
+    }
+    const bus = await getOfflineBus();
+    const r = await JejuBus.callTool(bus, name, args);
+    return { text: r.content.map((c) => c.text).join('\n'), via: '오프라인 데이터', ms: performance.now() - t0, isError: r.isError };
+  }
+  async function run(name, args) {
+    $('out').textContent = '조회 중…';
+    try { const r = await call(name, args); $('out').textContent = r.text; $('meta').textContent = `${name} · ${r.via} · ${Math.round(r.ms)}ms`; }
+    catch (e) { $('out').textContent = '오류: ' + e.message; $('meta').textContent = ''; }
+  }
+
+  $('go').onclick = () => run('ask', { question: $('q').value });
+  $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('go').click(); });
+  $('saveUrl').onclick = () => { localStorage.setItem('jejuBusMcpUrl', $('mcpUrl').value.trim()); connect(); };
+  $('toolSel').onchange = showToolDesc;
+  $('callTool').onclick = () => { let a; try { a = JSON.parse($('toolArgs').value || '{}'); } catch (e) { $('out').textContent = '인자 JSON 오류: ' + e.message; return; } run($('toolSel').value, a); };
+  $('chips').innerHTML = JejuBus.ASK_EXAMPLES.map((e) => `<button class="ghost" type="button">${e}</button>`).join('');
+  $('chips').onclick = (e) => { if (e.target.tagName === 'BUTTON') { $('q').value = e.target.textContent; $('go').click(); } };
+  connect().then(() => { const a = qs.get('ask'); if (a) { $('q').value = a; $('go').click(); } });
+})();
+</script>
+</body>
+</html>

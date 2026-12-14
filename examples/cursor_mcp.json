@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "jeju-bus": { "url": "https://jeju-bus-mcp.<계정>.workers.dev/mcp" },
+    "jeju-bus-local": { "command": "npx", "args": ["-y", "github:<GitHub계정>/jeju-bus-mcp"] }
+  }
+}

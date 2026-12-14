@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>제주 버스 MCP — 최소 예제 (file:// 에서 열기)</title>
+<!-- 이 파일을 더블클릭해서(file://) 열면 Worker 의 MCP 주소로 직접 fetch 합니다. 의존성 없음. -->
+<input id="url" size="60" value="https://jeju-bus-mcp.<계정>.workers.dev/mcp">
+<input id="q" size="30" value="제주공항 지나는 버스"> <button id="go">물어보기</button>
+<pre id="out"></pre>
+<script>
+async function rpc(url, method, params, id) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }) });
+  return id ? (await r.json()).result : null;
+}
+document.getElementById('go').onclick = async () => {
+  const url = document.getElementById('url').value;
+  await rpc(url, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'minimal', version: '1' } }, 1);
+  await rpc(url, 'notifications/initialized', {});
+  const res = await rpc(url, 'tools/call', { name: 'ask', arguments: { question: document.getElementById('q').value } }, 2);
+  document.getElementById('out').textContent = res.content[0].text;
+};
+</script>
