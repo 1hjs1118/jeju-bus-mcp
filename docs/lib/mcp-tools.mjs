@@ -54,9 +54,9 @@ export const TOOLS = [
     run: async (bus, a) => { const d = await bus.planTrip(a); return { data: d, text: formatters.planTrip(d) }; },
   },
   {
-    name: 'geocode_address', title: '주소 → 좌표 변환 (브이월드)',
-    description: '도로명주소·지번주소(또는 장소 이름)를 위도·경도로 바꾸고, 그 근처 버스 정류장을 알려줍니다. 서버에 브이월드 인증키가 설정되어 있어야 합니다(사용자 키는 필요 없음). 예: "제주시 문연로 6", "제주시 연동 312-1". 지역명이 없으면 제주특별자치도로 보고 찾습니다.',
-    inputSchema: { type: 'object', properties: { address: S('주소 또는 장소 이름 (예: 제주시 문연로 6)'), type: { type: 'string', enum: ['auto', 'road', 'parcel'], description: 'auto(기본): 도로명주소 → 지번주소 → 장소 검색 순서로 시도, road: 도로명주소만, parcel: 지번주소만' }, radiusMeters: N('근처 정류장 반경 m(기본 500)'), limit: N('근처 정류장 최대 개수(기본 5)') }, required: ['address'] },
+    name: 'geocode_address', title: '주소 → 좌표 변환 (카카오)',
+    description: '도로명주소·지번주소(또는 장소 이름)를 위도·경도로 바꾸고, 그 근처 버스 정류장을 알려줍니다. 서버에 카카오 REST API 키가 설정되어 있어야 합니다(사용자 키는 필요 없음). 예: "제주시 문연로 6", "제주시 연동 312-1". 지역명이 없으면 제주특별자치도로 보고 찾습니다.',
+    inputSchema: { type: 'object', properties: { address: S('주소 또는 장소 이름 (예: 제주시 문연로 6)'), type: { type: 'string', enum: ['auto', 'road', 'parcel'], description: 'auto(기본): 주소 검색 후 없으면 장소(키워드) 검색, road: 도로명주소 결과 우선, parcel: 지번주소 결과 우선' }, radiusMeters: N('근처 정류장 반경 m(기본 500)'), limit: N('근처 정류장 최대 개수(기본 5)') }, required: ['address'] },
     run: async (bus, a) => { const d = await bus.geocodeAddress(a); return { data: d, text: formatters.geocodeAddress(d) }; },
   },
   {
@@ -74,7 +74,7 @@ export const TOOLS = [
   {
     name: 'nearest_stops', title: '좌표 근처 정류장',
     description: '위도·경도(또는 주소) 근처의 정류장을 가까운 순서로 알려줍니다(제주도 좌표: 위도 33.1~33.6, 경도 126.1~127.0).',
-    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), address: S('주소(위도·경도 대신, 서버에 브이월드 키가 설정된 경우)'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: [] },
+    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), address: S('주소(위도·경도 대신, 서버에 카카오 REST API 키가 설정된 경우)'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: [] },
     run: async (bus, a) => { const d = await bus.nearestStops(a); return { data: d, text: formatters.nearestStops(d) }; },
   },
   {

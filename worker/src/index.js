@@ -6,7 +6,7 @@
 import '../../docs/data/jeju-bus-data.js'; // 부작용: globalThis.JEJU_BUS_DATA 설정 (번들에 포함됨)
 import { createBus } from '../../docs/lib/jeju-bus.mjs';
 import { handleRpc, SERVER_INFO, TOOLS } from '../../docs/lib/mcp-tools.mjs';
-import { createGeocoder } from '../../docs/lib/geocode.mjs';
+import { selectGeocoder, geocoderProvider } from '../../docs/lib/geocode.mjs';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -22,12 +22,12 @@ const bus = createBus({ data: globalThis.JEJU_BUS_DATA });
 const getBus = () => bus;
 // 경로탐색(RAPTOR) 색인을 모듈 로드(시작) 시점에 미리 만들어 요청 CPU 시간을 아낍니다.
 await bus.warm();
-// 주소→좌표 변환기(브이월드). 키는 Worker 비밀값 VWORLD_KEY, 필요하면 VWORLD_DOMAIN. env 객체가 바뀔 때만 다시 만듭니다(캐시 유지).
+// 주소→좌표 변환기. 기본은 카카오 로컬 API(비밀값 KAKAO_REST_KEY), 카카오 키가 없고 VWORLD_KEY 만 있으면 브이월드. env 객체가 바뀔 때만 다시 만듭니다.
 let geoEnv = null;
 function attachGeocoder(env) {
   if (geoEnv === env) return;
   geoEnv = env;
-  bus.geocoder = createGeocoder({ key: env?.VWORLD_KEY, domain: env?.VWORLD_DOMAIN }); // 키가 없으면 '설정되지 않음' 안내를 돌려줌
+  bus.geocoder = selectGeocoder(env); // 키가 없으면 '설정되지 않음' 안내를 돌려줌 // 키가 없으면 '설정되지 않음' 안내를 돌려줌
 }
 
 export default {
@@ -55,7 +55,7 @@ export default {
 
     if (url.pathname === '/health') {
       const info = await getBus().info();
-      return json({ ok: true, server: SERVER_INFO, tools: TOOLS.map((t) => t.name), geocoder: !!env?.VWORLD_KEY, data: info });
+      return json({ ok: true, server: SERVER_INFO, tools: TOOLS.map((t) => t.name), geocoder: geocoderProvider(env), data: info });
     }
 
     if (env?.ASSETS) { // 정적 자산(docs/ 데모 페이지)이 연결된 경우

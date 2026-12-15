@@ -14,7 +14,7 @@ export const JEJU_BBOX = { minLat: 33.1, maxLat: 34.05, minLng: 126.08, maxLng: 
 export const JEJU_SEARCH_BBOX_STR = '126.1,33.1,127.0,33.6';
 export const inJeju = (lat, lng) => lat >= JEJU_BBOX.minLat && lat <= JEJU_BBOX.maxLat && lng >= JEJU_BBOX.minLng && lng <= JEJU_BBOX.maxLng;
 
-export const NO_KEY_MESSAGE = '주소→좌표 변환(브이월드 지오코더)이 이 서버에 설정되어 있지 않습니다. 관리자가 Cloudflare Worker 비밀값 VWORLD_KEY 를 등록하면 사용할 수 있습니다. 다른 도구(노선·정류장·시간표·길안내)는 그대로 쓸 수 있고, 길안내의 출발지·도착지는 정류장 이름이나 "위도,경도"로 입력하세요.';
+export const NO_KEY_MESSAGE = '주소→좌표 변환(카카오 로컬 API)이 이 서버에 설정되어 있지 않습니다. 관리자가 Cloudflare Worker 비밀값 KAKAO_REST_KEY 를 등록하면 사용할 수 있습니다. 다른 도구(노선·정류장·시간표·길안내)는 그대로 쓸 수 있고, 길안내의 출발지·도착지는 정류장 이름이나 "위도,경도"로 입력하세요.';
 export const OFFLINE_MESSAGE = '주소→좌표 변환은 서버(Cloudflare Worker 또는 키가 설정된 stdio 서버)에서만 됩니다. 브라우저 오프라인 데이터로는 주소를 좌표로 바꿀 수 없습니다. 정류장 이름이나 "위도,경도"로 입력하세요.';
 
 const ERROR_KO = {
@@ -47,6 +47,8 @@ export function withJejuPrefix(address) {
   if (/^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남)/.test(t)) return { address: t, prefixed: false, otherRegion: true };
   return { address: '제주특별자치도 ' + t, prefixed: true };
 }
+
+import { createKakaoGeocoder } from './kakao-geocode.mjs';
 
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -147,5 +149,25 @@ export function createGeocoder(opts = {}) {
     return { found: false, input, tried, message: `'${input}' 주소나 장소를 찾지 못했습니다. 도로명+건물번호(예: 제주시 문연로 6) 또는 지번(예: 제주시 연동 312-1)으로 입력해 보세요.` };
   }
 
-  return { available: !!key, geocode };
+  return { available: !!key, provider: 'vworld', geocode };
+}
+
+/**
+ * 서버 환경에 맞는 주소→좌표 변환기 선택.
+ * KAKAO_REST_KEY 가 있으면 카카오, 없고 VWORLD_KEY 만 있으면 브이월드(예비), 둘 다 없으면 카카오 변환기(키 없음 → 안내 메시지).
+ * @param {{KAKAO_REST_KEY?:string, VWORLD_KEY?:string, VWORLD_DOMAIN?:string}} env
+ */
+export function selectGeocoder(env = {}, extra = {}) {
+  const kakao = env?.KAKAO_REST_KEY ? String(env.KAKAO_REST_KEY).trim() : '';
+  const vworld = env?.VWORLD_KEY ? String(env.VWORLD_KEY).trim() : '';
+  if (!kakao && vworld) { const g = createGeocoder({ key: vworld, domain: env?.VWORLD_DOMAIN, ...extra }); g.provider = 'vworld'; return g; }
+  const g = createKakaoGeocoder({ key: kakao, ...extra });
+  if (!kakao) g.available = false;
+  return g;
+}
+/** /health 표시용: "kakao" | "vworld" | false */
+export function geocoderProvider(env = {}) {
+  if (env?.KAKAO_REST_KEY && String(env.KAKAO_REST_KEY).trim()) return 'kakao';
+  if (env?.VWORLD_KEY && String(env.VWORLD_KEY).trim()) return 'vworld';
+  return false;
 }

@@ -72,7 +72,7 @@ test('브이월드 오류 코드·시간초과·키 없음', async () => {
   const r = await bad.geocode('제주시 문연로 6');
   assert.ok(!r.found && r.error.code === 'INCORRECT_KEY' && /도메인/.test(r.message));
   const nokey = await createGeocoder({}).geocode('제주시 문연로 6');
-  assert.ok(!nokey.found && nokey.unavailable && /VWORLD_KEY/.test(nokey.message));
+  assert.ok(!nokey.found && nokey.unavailable && /KAKAO_REST_KEY/.test(nokey.message));
   const slow = createGeocoder({ key: 'K', timeoutMs: 30, fetchImpl: (url, { signal }) => new Promise((_, rej) => signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })))) });
   const t = await slow.geocode('제주시 문연로 6');
   assert.ok(!t.found && /초 안에/.test(t.message));
@@ -125,7 +125,7 @@ test('Worker: 비밀값 VWORLD_KEY 로 지오코딩, 없으면 안내하고 다�
   try {
     const rpc = (env, name, args) => worker.fetch(new Request('http://x/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }), env).then((r) => r.json());
     let j = await rpc({}, 'geocode_address', { address: '제주시 문연로 6' });
-    assert.match(j.result.content[0].text, /VWORLD_KEY/);
+    assert.match(j.result.content[0].text, /KAKAO_REST_KEY/);
     assert.equal(f.calls.length, 0);
     j = await rpc({}, 'ask', { question: '제주공항 지나는 버스' });
     assert.match(j.result.content[0].text, /노선/);
@@ -137,6 +137,6 @@ test('Worker: 비밀값 VWORLD_KEY 로 지오코딩, 없으면 안내하고 다�
     assert.match(j.result.content[0].text, /최단시간 경로/);
     assert.ok(!JSON.stringify(j).includes('SECRET'), '응답에 키가 노출되면 안 됨');
     const h = await worker.fetch(new Request('http://x/health'), env).then((r) => r.json());
-    assert.equal(h.geocoder, true); assert.equal(h.tools.length, 13);
+    assert.equal(h.geocoder, 'vworld'); assert.equal(h.tools.length, 13);
   } finally { globalThis.fetch = realFetch; }
 });

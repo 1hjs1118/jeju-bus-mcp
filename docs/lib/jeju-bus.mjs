@@ -214,7 +214,7 @@ export function createBus(opts = {}) {
     if (typeof spec !== 'string' || !looksLikeAddress(spec)) return null;
     const m = await matchStops(spec, { limit: 1 });
     if (m.length && m[0].score >= 80) return null; // 정류장 이름이 우선
-    if (!api.geocoder) return { error: `'${spec}' 은(는) 주소로 보이지만, 이 환경에서는 주소를 좌표로 바꿀 수 없습니다(주소 변환은 서버에 브이월드 키가 설정된 경우에만 됩니다). 정류장 이름이나 "위도,경도"로 입력하세요.` };
+    if (!api.geocoder) return { error: `'${spec}' 은(는) 주소로 보이지만, 이 환경에서는 주소를 좌표로 바꿀 수 없습니다(주소 변환은 서버에 카카오 REST API 키가 설정된 경우에만 됩니다). 정류장 이름이나 "위도,경도"로 입력하세요.` };
     const g = await api.geocoder.geocode(spec);
     if (!g.found) return { error: g.message };
     if (!g.inJeju) return { error: `'${spec}' 의 좌표(${g.lat}, ${g.lng})가 제주 지역 밖입니다.` };
@@ -492,7 +492,7 @@ export function createBus(opts = {}) {
       await ready();
       let geocoded;
       if (address && !(Number.isFinite(+lat) && Number.isFinite(+lng))) {
-        if (!api.geocoder) return { found: false, message: '주소로 찾기는 서버에 브이월드 키가 설정된 경우에만 됩니다. 위도(lat)와 경도(lng)를 입력하세요.' };
+        if (!api.geocoder) return { found: false, message: '주소로 찾기는 서버에 카카오 REST API 키가 설정된 경우에만 됩니다. 위도(lat)와 경도(lng)를 입력하세요.' };
         const g = await api.geocoder.geocode(address);
         if (!g.found) return { found: false, message: g.message };
         lat = g.lat; lng = g.lng; geocoded = { input: address, address: g.address || g.name, matchType: g.matchType, lat: g.lat, lng: g.lng, inJeju: g.inJeju };

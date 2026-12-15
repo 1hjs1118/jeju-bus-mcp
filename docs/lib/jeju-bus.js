@@ -2,6 +2,128 @@
 (function (global) {
 'use strict';
 const __SCRIPT_URL = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || (typeof location !== 'undefined' ? location.href : 'file:///');
+// ───── kakao-geocode.mjs ─────
+// kakao-geocode.mjs — 카카오 로컬(Local) API로 주소·장소 이름을 위도·경도로 바꿉니다.
+// 키(KAKAO_REST_KEY, REST API 키)는 서버(Worker 비밀값 또는 stdio 환경변수)에만 두고, 요청 헤더 Authorization: KakaoAK <키> 로 보냅니다.
+// 변환 결과는 저장·캐시하지 않습니다.
+// 참고 문서:
+//   로컬 API: https://developers.kakao.com/docs/latest/ko/local/dev-guide
+//   카카오맵 사용 설정/쿼터: https://developers.kakao.com/docs/ko/kakaomap/common
+
+
+const KAKAO_ADDRESS_URL = 'https://dapi.kakao.com/v2/local/search/address.json';
+const KAKAO_KEYWORD_URL = 'https://dapi.kakao.com/v2/local/search/keyword.json';
+
+const kclean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+
+/** 카카오 오류 응답(HTTP 상태 + {errorType, message})을 한국어로 */
+function kakaoErrorKo(status, body) {
+  const msg = String(body?.message || body?.msg || '');
+  if (status === 401) return '카카오 REST API 키가 올바르지 않습니다. Cloudflare 비밀값 KAKAO_REST_KEY 에 앱의 REST API 키(JavaScript 키·Admin 키 아님)가 들어 있는지 확인하세요.';
+  if (status === 403) {
+    if (/OPEN_MAP_AND_LOCAL|disabled/i.test(msg)) return '카카오 디벨로퍼스 앱 설정에서 카카오맵 사용 설정을 켜야 합니다. ([내 애플리케이션] → 해당 앱 → [카카오맵] → [사용 설정] ON)';
+    return '카카오 API 사용 권한이 없습니다' + (msg ? ` (${msg})` : '') + '. 앱 설정에서 카카오맵 사용 설정과 REST API 키의 호출 허용 IP 설정을 확인하세요.';
+  }
+  if (status === 429 || /limit|quota/i.test(msg)) return '카카오 API 사용량 한도(쿼터)를 넘었습니다. 잠시 후 다시 시도하거나 카카오 디벨로퍼스의 쿼터를 확인하세요.';
+  if (status === 400) return '카카오 API 요청이 올바르지 않습니다' + (msg ? ` (${msg})` : '') + '.';
+  return `카카오 API 응답 오류(HTTP ${status})` + (msg ? `: ${msg}` : '');
+}
+
+/**
+ * @param {{key?:string, fetchImpl?:Function, timeoutMs?:number}} opts
+ */
+function createKakaoGeocoder(opts = {}) {
+  const key = opts.key ? String(opts.key).trim() : '';
+  const timeoutMs = opts.timeoutMs ?? 6000;
+  const doFetch = (...a) => (opts.fetchImpl || globalThis.fetch)(...a);
+
+  async function getJson(base, params) {
+    const u = new URL(base);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await doFetch(u.toString(), { signal: ctl.signal, headers: { Authorization: `KakaoAK ${key}`, Accept: 'application/json' } });
+      let j = null;
+      try { j = await res.json(); } catch { j = null; }
+      if (!res.ok) return { error: { code: `HTTP_${res.status}`, status: res.status, errorType: j?.errorType, message: j?.message, ko: kakaoErrorKo(res.status, j) } };
+      if (!j || !Array.isArray(j.documents)) return { error: { code: 'BAD_RESPONSE', ko: '카카오 API 응답 형식을 해석하지 못했습니다' } };
+      return { documents: j.documents };
+    } catch (e) {
+      if (e?.name === 'AbortError') return { error: { code: 'TIMEOUT', ko: `카카오 API 응답이 ${timeoutMs / 1000}초 안에 오지 않았습니다` } };
+      return { error: { code: 'NETWORK_ERROR', ko: '카카오 API에 연결하지 못했습니다: ' + (e?.message || e) } };
+    } finally { clearTimeout(timer); }
+  }
+
+  async function searchAddress(query) {
+    const r = await getJson(KAKAO_ADDRESS_URL, { query, analyze_type: 'similar', size: 10 });
+    if (r.error) return r;
+    const list = r.documents.map((d) => {
+      const lat = +d.y, lng = +d.x;
+      const road = kclean(d.road_address?.address_name), jibun = kclean(d.address?.address_name) || kclean(d.address_name);
+      const at = d.address_type;
+      return { lat, lng, addressType: at, road, jibun, building: kclean(d.road_address?.building_name), address: at === 'REGION_ADDR' ? (jibun || road) : (road || jibun) };
+    }).filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+    return { list };
+  }
+
+  async function searchKeyword(query) {
+    const r = await getJson(KAKAO_KEYWORD_URL, { query, rect: JEJU_SEARCH_BBOX_STR, size: 10 });
+    if (r.error) return r;
+    const list = r.documents.map((d) => ({ title: kclean(d.place_name), category: d.category_name, road: kclean(d.road_address_name), parcel: kclean(d.address_name), lat: +d.y, lng: +d.x }))
+      .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng));
+    return { list };
+  }
+
+  /**
+   * 주소(도로명/지번) 또는 장소 이름 → 좌표
+   * @param {string} query
+   * @param {{type?:'auto'|'road'|'parcel', placeFallback?:boolean}} o
+   */
+  async function geocode(query, o = {}) {
+    if (!key) return { found: false, unavailable: true, provider: 'kakao', message: NO_KEY_MESSAGE };
+    const input = kclean(query);
+    if (!input) return { found: false, message: '주소를 입력하세요.' };
+    const type = ['road', 'parcel'].includes(String(o.type || '').toLowerCase()) ? String(o.type).toLowerCase() : 'auto';
+    const { address, prefixed } = withJejuPrefix(input);
+    const tried = ['ADDRESS'];
+    let outside = null;
+
+    const a = await searchAddress(address);
+    if (a.error) return { found: false, input, tried, provider: 'kakao', error: a.error, message: `카카오 주소 변환 오류: ${a.error.ko}` };
+    if (a.list.length) {
+      // 요청한 유형(도로명/지번)에 맞는 결과를 앞에 두되, 없으면 첫 결과를 씁니다
+      const pref = type === 'road' ? 'ROAD' : type === 'parcel' ? 'REGION' : null;
+      const sorted = pref ? [...a.list.filter((d) => String(d.addressType).startsWith(pref)), ...a.list.filter((d) => !String(d.addressType).startsWith(pref))] : a.list;
+      const jeju = sorted.filter((d) => inJeju(d.lat, d.lng));
+      const best = jeju[0];
+      if (best) {
+        const isParcel = best.addressType === 'REGION_ADDR' || best.addressType === 'REGION';
+        return { found: true, provider: 'kakao', input, query: address, prefixedJeju: !!prefixed, matchType: isParcel ? 'parcel' : 'road', matchTypeKo: isParcel ? '지번주소' : '도로명주소', address: best.address, ...(best.building ? { building: best.building } : {}), ...(best.jibun ? { jibun: best.jibun } : {}), ...(best.road ? { road: best.road } : {}), lat: best.lat, lng: best.lng, inJeju: true, tried };
+      }
+      const d = sorted[0];
+      outside = { found: true, provider: 'kakao', input, query: address, prefixedJeju: !!prefixed, matchType: d.addressType === 'REGION_ADDR' ? 'parcel' : 'road', matchTypeKo: d.addressType === 'REGION_ADDR' ? '지번주소' : '도로명주소', address: d.address, lat: d.lat, lng: d.lng, inJeju: false, tried };
+    }
+
+    let placeErr = null;
+    if (o.placeFallback !== false) {
+      tried.push('KEYWORD');
+      const p = await searchKeyword(input.includes('제주') ? input : '제주 ' + input);
+      if (p.error) placeErr = p.error;
+      else if (p.list.length) {
+        const jeju = p.list.filter((x) => inJeju(x.lat, x.lng));
+        const best = jeju[0] || p.list[0];
+        return { found: true, provider: 'kakao', input, query: input, matchType: 'place', matchTypeKo: '장소(키워드 검색)', name: best.title, address: best.road || best.parcel, lat: best.lat, lng: best.lng, inJeju: inJeju(best.lat, best.lng), candidates: (jeju.length ? jeju : p.list).slice(0, 5), tried };
+      }
+    }
+    if (placeErr) return { found: false, input, tried, provider: 'kakao', error: placeErr, message: `카카오 주소 변환 오류: ${placeErr.ko}` };
+    if (outside) return { ...outside, warning: '제주 지역 밖의 좌표입니다. 주소를 다시 확인하세요.' };
+    return { found: false, input, tried, provider: 'kakao', message: `'${input}' 주소나 장소를 찾지 못했습니다. 도로명+건물번호(예: 제주시 문연로 6) 또는 지번(예: 제주시 연동 312-1)으로 입력해 보세요.` };
+  }
+
+  return { available: !!key, provider: 'kakao', geocode };
+}
+
 // ───── geocode.mjs ─────
 // geocode.mjs — 브이월드(VWorld) 지오코더/검색 API로 주소·장소 이름을 위도·경도로 바꿉니다.
 // 키(VWORLD_KEY)는 서버(Worker 비밀값 또는 stdio 환경변수)에만 둡니다.
@@ -19,7 +141,7 @@ const JEJU_BBOX = { minLat: 33.1, maxLat: 34.05, minLng: 126.08, maxLng: 127.0 }
 const JEJU_SEARCH_BBOX_STR = '126.1,33.1,127.0,33.6';
 const inJeju = (lat, lng) => lat >= JEJU_BBOX.minLat && lat <= JEJU_BBOX.maxLat && lng >= JEJU_BBOX.minLng && lng <= JEJU_BBOX.maxLng;
 
-const NO_KEY_MESSAGE = '주소→좌표 변환(브이월드 지오코더)이 이 서버에 설정되어 있지 않습니다. 관리자가 Cloudflare Worker 비밀값 VWORLD_KEY 를 등록하면 사용할 수 있습니다. 다른 도구(노선·정류장·시간표·길안내)는 그대로 쓸 수 있고, 길안내의 출발지·도착지는 정류장 이름이나 "위도,경도"로 입력하세요.';
+const NO_KEY_MESSAGE = '주소→좌표 변환(카카오 로컬 API)이 이 서버에 설정되어 있지 않습니다. 관리자가 Cloudflare Worker 비밀값 KAKAO_REST_KEY 를 등록하면 사용할 수 있습니다. 다른 도구(노선·정류장·시간표·길안내)는 그대로 쓸 수 있고, 길안내의 출발지·도착지는 정류장 이름이나 "위도,경도"로 입력하세요.';
 const OFFLINE_MESSAGE = '주소→좌표 변환은 서버(Cloudflare Worker 또는 키가 설정된 stdio 서버)에서만 됩니다. 브라우저 오프라인 데이터로는 주소를 좌표로 바꿀 수 없습니다. 정류장 이름이나 "위도,경도"로 입력하세요.';
 
 const ERROR_KO = {
@@ -52,6 +174,7 @@ function withJejuPrefix(address) {
   if (/^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남)/.test(t)) return { address: t, prefixed: false, otherRegion: true };
   return { address: '제주특별자치도 ' + t, prefixed: true };
 }
+
 
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -152,7 +275,27 @@ function createGeocoder(opts = {}) {
     return { found: false, input, tried, message: `'${input}' 주소나 장소를 찾지 못했습니다. 도로명+건물번호(예: 제주시 문연로 6) 또는 지번(예: 제주시 연동 312-1)으로 입력해 보세요.` };
   }
 
-  return { available: !!key, geocode };
+  return { available: !!key, provider: 'vworld', geocode };
+}
+
+/**
+ * 서버 환경에 맞는 주소→좌표 변환기 선택.
+ * KAKAO_REST_KEY 가 있으면 카카오, 없고 VWORLD_KEY 만 있으면 브이월드(예비), 둘 다 없으면 카카오 변환기(키 없음 → 안내 메시지).
+ * @param {{KAKAO_REST_KEY?:string, VWORLD_KEY?:string, VWORLD_DOMAIN?:string}} env
+ */
+function selectGeocoder(env = {}, extra = {}) {
+  const kakao = env?.KAKAO_REST_KEY ? String(env.KAKAO_REST_KEY).trim() : '';
+  const vworld = env?.VWORLD_KEY ? String(env.VWORLD_KEY).trim() : '';
+  if (!kakao && vworld) { const g = createGeocoder({ key: vworld, domain: env?.VWORLD_DOMAIN, ...extra }); g.provider = 'vworld'; return g; }
+  const g = createKakaoGeocoder({ key: kakao, ...extra });
+  if (!kakao) g.available = false;
+  return g;
+}
+/** /health 표시용: "kakao" | "vworld" | false */
+function geocoderProvider(env = {}) {
+  if (env?.KAKAO_REST_KEY && String(env.KAKAO_REST_KEY).trim()) return 'kakao';
+  if (env?.VWORLD_KEY && String(env.VWORLD_KEY).trim()) return 'vworld';
+  return false;
 }
 
 // ───── raptor.mjs ─────
@@ -547,7 +690,7 @@ function createBus(opts = {}) {
     if (typeof spec !== 'string' || !looksLikeAddress(spec)) return null;
     const m = await matchStops(spec, { limit: 1 });
     if (m.length && m[0].score >= 80) return null; // 정류장 이름이 우선
-    if (!api.geocoder) return { error: `'${spec}' 은(는) 주소로 보이지만, 이 환경에서는 주소를 좌표로 바꿀 수 없습니다(주소 변환은 서버에 브이월드 키가 설정된 경우에만 됩니다). 정류장 이름이나 "위도,경도"로 입력하세요.` };
+    if (!api.geocoder) return { error: `'${spec}' 은(는) 주소로 보이지만, 이 환경에서는 주소를 좌표로 바꿀 수 없습니다(주소 변환은 서버에 카카오 REST API 키가 설정된 경우에만 됩니다). 정류장 이름이나 "위도,경도"로 입력하세요.` };
     const g = await api.geocoder.geocode(spec);
     if (!g.found) return { error: g.message };
     if (!g.inJeju) return { error: `'${spec}' 의 좌표(${g.lat}, ${g.lng})가 제주 지역 밖입니다.` };
@@ -825,7 +968,7 @@ function createBus(opts = {}) {
       await ready();
       let geocoded;
       if (address && !(Number.isFinite(+lat) && Number.isFinite(+lng))) {
-        if (!api.geocoder) return { found: false, message: '주소로 찾기는 서버에 브이월드 키가 설정된 경우에만 됩니다. 위도(lat)와 경도(lng)를 입력하세요.' };
+        if (!api.geocoder) return { found: false, message: '주소로 찾기는 서버에 카카오 REST API 키가 설정된 경우에만 됩니다. 위도(lat)와 경도(lng)를 입력하세요.' };
         const g = await api.geocoder.geocode(address);
         if (!g.found) return { found: false, message: g.message };
         lat = g.lat; lng = g.lng; geocoded = { input: address, address: g.address || g.name, matchType: g.matchType, lat: g.lat, lng: g.lng, inJeju: g.inJeju };
@@ -1204,9 +1347,9 @@ const TOOLS = [
     run: async (bus, a) => { const d = await bus.planTrip(a); return { data: d, text: formatters.planTrip(d) }; },
   },
   {
-    name: 'geocode_address', title: '주소 → 좌표 변환 (브이월드)',
-    description: '도로명주소·지번주소(또는 장소 이름)를 위도·경도로 바꾸고, 그 근처 버스 정류장을 알려줍니다. 서버에 브이월드 인증키가 설정되어 있어야 합니다(사용자 키는 필요 없음). 예: "제주시 문연로 6", "제주시 연동 312-1". 지역명이 없으면 제주특별자치도로 보고 찾습니다.',
-    inputSchema: { type: 'object', properties: { address: S('주소 또는 장소 이름 (예: 제주시 문연로 6)'), type: { type: 'string', enum: ['auto', 'road', 'parcel'], description: 'auto(기본): 도로명주소 → 지번주소 → 장소 검색 순서로 시도, road: 도로명주소만, parcel: 지번주소만' }, radiusMeters: N('근처 정류장 반경 m(기본 500)'), limit: N('근처 정류장 최대 개수(기본 5)') }, required: ['address'] },
+    name: 'geocode_address', title: '주소 → 좌표 변환 (카카오)',
+    description: '도로명주소·지번주소(또는 장소 이름)를 위도·경도로 바꾸고, 그 근처 버스 정류장을 알려줍니다. 서버에 카카오 REST API 키가 설정되어 있어야 합니다(사용자 키는 필요 없음). 예: "제주시 문연로 6", "제주시 연동 312-1". 지역명이 없으면 제주특별자치도로 보고 찾습니다.',
+    inputSchema: { type: 'object', properties: { address: S('주소 또는 장소 이름 (예: 제주시 문연로 6)'), type: { type: 'string', enum: ['auto', 'road', 'parcel'], description: 'auto(기본): 주소 검색 후 없으면 장소(키워드) 검색, road: 도로명주소 결과 우선, parcel: 지번주소 결과 우선' }, radiusMeters: N('근처 정류장 반경 m(기본 500)'), limit: N('근처 정류장 최대 개수(기본 5)') }, required: ['address'] },
     run: async (bus, a) => { const d = await bus.geocodeAddress(a); return { data: d, text: formatters.geocodeAddress(d) }; },
   },
   {
@@ -1224,7 +1367,7 @@ const TOOLS = [
   {
     name: 'nearest_stops', title: '좌표 근처 정류장',
     description: '위도·경도(또는 주소) 근처의 정류장을 가까운 순서로 알려줍니다(제주도 좌표: 위도 33.1~33.6, 경도 126.1~127.0).',
-    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), address: S('주소(위도·경도 대신, 서버에 브이월드 키가 설정된 경우)'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: [] },
+    inputSchema: { type: 'object', properties: { lat: N('위도'), lng: N('경도'), address: S('주소(위도·경도 대신, 서버에 카카오 REST API 키가 설정된 경우)'), radiusMeters: N('반경 m(기본 500)'), limit: N('최대 개수(기본 5)'), includeUnserved: { type: 'boolean' }, includeDrt: { type: 'boolean', description: '옵서버스 DRT 정류장도 포함' } }, required: [] },
     run: async (bus, a) => { const d = await bus.nearestStops(a); return { data: d, text: formatters.nearestStops(d) }; },
   },
   {
@@ -1346,5 +1489,5 @@ class McpHttpClient {
   async callToolText(name, args) { const r = await this.callTool(name, args); return r.content.map((c) => c.text).join('\n'); }
 }
 
-global.JejuBus = { DEFAULT_DOMAIN, GEOCODE_URL, SEARCH_URL, JEJU_BBOX, JEJU_SEARCH_BBOX_STR, inJeju, NO_KEY_MESSAGE, OFFLINE_MESSAGE, looksLikeAddress, withJejuPrefix, createGeocoder, buildRaptorIndex, raptor, bundleLoader, urlLoader, haversine, fmtTime, parseTime, todayDayType, nowSeoul, createBus, STOP_NOTE, formatters, ASK_EXAMPLES, ask, helpText, SERVER_INFO, SUPPORTED_PROTOCOLS, INSTRUCTIONS, TOOLS, toolListForMcp, callTool, handleRpc, McpHttpClient };
+global.JejuBus = { KAKAO_ADDRESS_URL, KAKAO_KEYWORD_URL, kakaoErrorKo, createKakaoGeocoder, DEFAULT_DOMAIN, GEOCODE_URL, SEARCH_URL, JEJU_BBOX, JEJU_SEARCH_BBOX_STR, inJeju, NO_KEY_MESSAGE, OFFLINE_MESSAGE, looksLikeAddress, withJejuPrefix, createGeocoder, selectGeocoder, geocoderProvider, buildRaptorIndex, raptor, bundleLoader, urlLoader, haversine, fmtTime, parseTime, todayDayType, nowSeoul, createBus, STOP_NOTE, formatters, ASK_EXAMPLES, ask, helpText, SERVER_INFO, SUPPORTED_PROTOCOLS, INSTRUCTIONS, TOOLS, toolListForMcp, callTool, handleRpc, McpHttpClient };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
