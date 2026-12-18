@@ -29,7 +29,7 @@ function attachGeocoder(env) {
   if (geoEnv === env) return;
   geoEnv = env;
   bus.geocoder = selectGeocoder(env);
-  bus.tago = createTagoClient(env); // 실시간 도착정보(TAGO). 비밀값 TAGO_SERVICE_KEY 가 없으면 해당 도구가 안내 메시지를 돌려줌 // 키가 없으면 '설정되지 않음' 안내를 돌려줌 // 키가 없으면 '설정되지 않음' 안내를 돌려줌
+  bus.tago = createTagoClient(env); // 실시간 도착정보(TAGO). 비밀값 TAGO_SERVICE_KEY 가 없으면 해당 도구가 안내 메시지를 돌려줌
 }
 
 export default {

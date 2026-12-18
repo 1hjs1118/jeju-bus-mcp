@@ -10,6 +10,9 @@
 import { buildRaptorIndex, raptor } from './raptor.mjs';
 import { looksLikeAddress } from './geocode.mjs';
 
+/** 데이터 안내 문구: 운행표 데이터의 출처와 실시간(TAGO) 정보의 관계 */
+const DATA_NOTICE = '노선·정류장·운행표 데이터는 제주 버스 시뮬레이터 HTML에 내장된 값을 옮긴 것으로, 공식 시간표가 아닙니다. 실시간 도착 예정과 버스 위치는 국토교통부 TAGO API로 제공하며(get_realtime_arrivals, get_route_arrivals_near_place, get_bus_locations), 운행표와 실시간 정보가 다르면 TAGO 실시간 정보가 우선입니다.';
+
 // ───────────────────────── 데이터 로더 ─────────────────────────
 /** 번들(전역 JEJU_BUS_DATA 또는 객체)에서 읽는 로더 */
 export function bundleLoader(bundle) {
@@ -277,7 +280,7 @@ export function createBus(opts = {}) {
     async info() {
       await ready();
       const m = S.meta;
-      return { 노선수: m.routeCount, 운행패턴수: m.patternCount, 운행횟수: m.tripCount, 정류장수: m.stopCount, 노선이_정차하는_정류장수: m.servedStopCount, 노선유형: m.routeTypes, 요일구분: m.dayTypes, 시간단위: m.timeUnit, 원본: m.generatedFrom, 시뮬레이터버전: m.simVersionHint, 안내: m.notice };
+      return { 노선수: m.routeCount, 운행패턴수: m.patternCount, 운행횟수: m.tripCount, 정류장수: m.stopCount, 노선이_정차하는_정류장수: m.servedStopCount, 노선유형: m.routeTypes, 요일구분: m.dayTypes, 시간단위: m.timeUnit, 원본: m.generatedFrom, 시뮬레이터버전: m.simVersionHint, 안내: DATA_NOTICE };
     },
 
     /** 노선 검색: 번호(202), 번호 계열(202 → 202-1…), 표기명, 유형(간선 등), 정류장 이름 */
