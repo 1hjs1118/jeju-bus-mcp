@@ -10,7 +10,7 @@ test('Streamable HTTP: SDK 클라이언트로 목록·호출', { skip: !URL_ && 
   const client = new Client({ name: 'http-test', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(URL_)));
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 13);
+  assert.equal(tools.length, 17);
   const r = await client.callTool({ name: 'ask', arguments: { question: '제주공항 지나는 버스' } });
   assert.ok(!r.isError && r.content[0].text.includes('노선'));
   const s = await client.callTool({ name: 'get_schedule', arguments: { route: '202' } });

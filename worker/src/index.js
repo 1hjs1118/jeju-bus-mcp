@@ -7,6 +7,7 @@ import '../../docs/data/jeju-bus-data.js'; // 부작용: globalThis.JEJU_BUS_DAT
 import { createBus } from '../../docs/lib/jeju-bus.mjs';
 import { handleRpc, SERVER_INFO, TOOLS } from '../../docs/lib/mcp-tools.mjs';
 import { selectGeocoder, geocoderProvider } from '../../docs/lib/geocode.mjs';
+import { createTagoClient, tagoConfigured } from '../../docs/lib/tago.mjs';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -27,7 +28,8 @@ let geoEnv = null;
 function attachGeocoder(env) {
   if (geoEnv === env) return;
   geoEnv = env;
-  bus.geocoder = selectGeocoder(env); // 키가 없으면 '설정되지 않음' 안내를 돌려줌 // 키가 없으면 '설정되지 않음' 안내를 돌려줌
+  bus.geocoder = selectGeocoder(env);
+  bus.tago = createTagoClient(env); // 실시간 도착정보(TAGO). 비밀값 TAGO_SERVICE_KEY 가 없으면 해당 도구가 안내 메시지를 돌려줌 // 키가 없으면 '설정되지 않음' 안내를 돌려줌 // 키가 없으면 '설정되지 않음' 안내를 돌려줌
 }
 
 export default {
@@ -55,7 +57,7 @@ export default {
 
     if (url.pathname === '/health') {
       const info = await getBus().info();
-      return json({ ok: true, server: SERVER_INFO, tools: TOOLS.map((t) => t.name), geocoder: geocoderProvider(env), data: info });
+      return json({ ok: true, server: SERVER_INFO, tools: TOOLS.map((t) => t.name), geocoder: geocoderProvider(env), tago: tagoConfigured(env), data: info });
     }
 
     if (env?.ASSETS) { // 정적 자산(docs/ 데모 페이지)이 연결된 경우

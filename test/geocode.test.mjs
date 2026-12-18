@@ -88,7 +88,7 @@ test('제주 밖 결과는 inJeju=false 와 경고', async () => {
 });
 
 test('도구: 키 없으면 안내, 있으면 근처 정류장까지 / plan_trip·nearest_stops·ask 가 주소를 받음', async () => {
-  assert.equal(TOOLS.length, 13);
+  assert.equal(TOOLS.length, 17);
   const bus = makeBus();
   let r = await callTool(bus, 'geocode_address', { address: '제주시 문연로 6' });
   assert.match(r.content[0].text, /서버\(Cloudflare Worker/); // 오프라인(브라우저) 환경
@@ -137,6 +137,6 @@ test('Worker: 비밀값 VWORLD_KEY 로 지오코딩, 없으면 안내하고 다�
     assert.match(j.result.content[0].text, /최단시간 경로/);
     assert.ok(!JSON.stringify(j).includes('SECRET'), '응답에 키가 노출되면 안 됨');
     const h = await worker.fetch(new Request('http://x/health'), env).then((r) => r.json());
-    assert.equal(h.geocoder, 'vworld'); assert.equal(h.tools.length, 13);
+    assert.equal(h.geocoder, 'vworld'); assert.equal(h.tools.length, 17);
   } finally { globalThis.fetch = realFetch; }
 });

@@ -10,9 +10,9 @@
 | 브라우저 라이브러리 | `docs/lib/jeju-bus.js` (`<script src>`, file:// 가능) 또는 `jeju-bus.mjs` (ES 모듈) |
 | 데모 페이지 | `docs/index.html` — 질문 상자. Worker 주소가 있으면 MCP로, 없으면 오프라인 데이터로 답함 |
 
-> ⚠️ 데이터는 시뮬레이터에 들어 있는 값 그대로입니다. 실시간 도착정보·요금은 없고, 공식 시간표/BIS 가 아닙니다.
+> ⚠️ 노선·정류장·시간표 데이터는 시뮬레이터에 들어 있는 값 그대로이며 공식 시간표가 아닙니다. 실시간 도착·버스 위치는 국토교통부 TAGO API 로 조회합니다(아래 TAGO 설정). 요금 정보는 없습니다.
 
-## 도구 (13개)
+## 도구 (17개)
 
 | 도구 | 용도 |
 |---|---|
@@ -25,6 +25,10 @@
 | `nearest_stops` | 좌표 근처 정류장(`address` 로 주소도 가능) |
 | `get_schedule` | 요일별 첫차·막차·운행횟수·시간대별 횟수·평균 간격(운행 시각에서 계산)·시각표 |
 | `find_direct_routes`, `find_transfer_routes` | (보조) 시각과 무관한 직행 / 1회 환승 노선 조회 |
+| `get_realtime_arrivals` | **정류장 실시간 도착정보 (TAGO)**. 정류장 이름/id → 도착 예정 버스의 노선번호, 도착까지 분(초), 남은 정류장 수, 차량 유형(저상 등), 방향·행선지. 실시간이 없으면 운행표 기준 예정 시각. 내장 데이터에 없는 정류장 이름은 TAGO 정류소정보로 찾음. TAGO 실시간이 운행표보다 우선 |
+| `get_route_arrivals_near_place` | **장소 + 노선 → 주변 정류장·방향·행선지·실시간 도착**. 장소(정류장 이름, 장소명·주소, 좌표) 주변 정류장을 거리순으로 찾고, 그 노선이 서는 정류장마다 좌표·거리, ~방면, 다음 정류장, 종점, 실시간 도착, 접근 중 버스 위치. TAGO 정류소정보의 주변 정류장 중 내장 데이터에 없는 곳도 합쳐서 조회. TAGO 실시간이 운행표보다 우선 |
+| `get_bus_locations` | **노선 실시간 버스 위치 (TAGO 버스위치정보)**. 운행 중 버스의 차량번호, 현재 정류소·순서, 좌표. stop 을 주면 그 정류장 접근 버스 위치 |
+| `get_routes_through_stop` | **정류장을 지나는 노선 (TAGO 정류소정보)**. 노선마다 TAGO 노선ID, 기점·종점, 내장 데이터의 경유 노선과 다른 점 |
 | `about_data` | 데이터 규모와 한계 |
 
 ### 길 안내(RAPTOR) 동작 방식
@@ -152,6 +156,23 @@ curl -X POST https://jeju-bus-mcp.hjs1118.workers.dev/mcp -H 'Content-Type: appl
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask","arguments":{"question":"평일 9시에 제주시 연사길 89-7에서 중문 가는 가장 빠른 길"}}}'
 ```
 오류가 나면: **401** REST API 키 오류(키 종류·값 확인), **403** 카카오맵 사용 설정이 꺼져 있음(또는 호출 허용 IP 제한), **429** 사용량 한도(쿼터) 초과, 시간 초과는 잠시 후 다시 시도.
+
+## 실시간 버스 정보 (국토교통부 TAGO) 설정
+
+- 사용 API: 버스도착정보 `https://apis.data.go.kr/1613000/ArvlInfoInqireService` (`getSttnAcctoArvlPrearngeInfoList`, `getSttnAcctoSpcifyRouteBusArvlPrearngeInfoList`), 버스위치정보 `https://apis.data.go.kr/1613000/BusLcInfoInqireService` (`getRouteAcctoBusLcList`, `getRouteAcctoSpcifySttnAccesBusLcInfo`), 버스정류소정보 `https://apis.data.go.kr/1613000/BusSttnInfoInqireService` (`getSttnNoList` 정류소명 검색, `getCrdntPrxmtSttnList` 좌표 주변 정류소, `getSttnThrghRouteList` 정류소별 경유노선).
+- 제주 도시코드 `cityCode=39`, 정류소ID `nodeId` = `JEB` + 기존 데이터의 9자리 정류장 id (예: 405002036 → `JEB405002036`). 접두어 없이 보내면 0건이 옵니다.
+- TAGO 노선ID(`routeId`, 예: `JEB405131201`)는 도착정보 응답의 `routeid` 에서 얻고, 도착정보가 없으면 정류소별 경유노선(`getSttnThrghRouteList`, 파라미터는 소문자 `nodeid`)에서 노선번호로 찾습니다.
+- 버스정류소정보 활용: 내장 데이터에서 정류장 이름을 못 찾으면 `getSttnNoList` 로 찾고, 장소·좌표 주변 조회에서는 `getCrdntPrxmtSttnList` 로 찾은 정류장 중 내장 데이터에 없는 곳을 TAGO 전용 정류장으로 합쳐 도착정보를 조회합니다. 정류소·경유노선 조회 결과는 약 12시간 캐시합니다.
+- **우선순위**: 시뮬레이터 운행표와 TAGO 실시간 도착 예정이 다르면 TAGO 실시간이 우선입니다. TAGO 실시간 정보가 있는 노선은 그 도착 예정(`source: "tago"`)만 기준으로 보여 주고, 운행표 시각(`source: "schedule"`)은 TAGO 정보가 없는 노선·정류장에만 대체로 보여 줍니다.
+- 비밀값: **`TAGO_SERVICE_KEY`** 하나에 공공데이터포털 **Decoding 키**(끝이 `==`)를 저장합니다. 도착정보·버스위치정보·버스정류소정보가 함께 씁니다. Encoding 키(`%3D%3D` 포함)를 넣어도 `%` 가 있으면 먼저 풀어서 씁니다. 필요하면 `TAGO_ARVL_KEY`(도착정보), `TAGO_BUSLC_KEY`(버스위치), `TAGO_STTN_KEY`(버스정류소정보)로 각각 다른 키를 줄 수 있습니다.
+
+  ```bash
+  npx wrangler secret put TAGO_SERVICE_KEY
+  ```
+
+  또는 대시보드 → Workers & Pages → `jeju-bus-mcp` → Settings → Variables and Secrets → Secret `TAGO_SERVICE_KEY` (코드를 대시보드 편집기에 붙여 넣는 경우에도 비밀값은 따로 등록).
+- 키가 없으면 실시간 도구는 안내 메시지를 돌려주고, 운행표 기준 예정 시각과 기존 도구는 그대로 동작합니다. `/health` 의 `tago` 가 `true` 면 키가 등록된 것입니다.
+- 로컬: `wrangler dev` 는 `.dev.vars` 에 `TAGO_SERVICE_KEY=...`, stdio 서버는 환경변수 `TAGO_SERVICE_KEY`.
 
 ## 2) Claude Desktop / Cursor 설정
 `examples/claude_desktop_config.json`, `examples/cursor_mcp.json` 참고.

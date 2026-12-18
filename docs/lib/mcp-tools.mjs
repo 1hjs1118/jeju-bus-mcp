@@ -1,10 +1,11 @@
 // mcp-tools.mjs — MCP 도구 정의 + JSON-RPC 처리기. Worker·stdio 서버·브라우저 데모가 함께 씁니다.
 import { createBus, formatters } from './jeju-bus.mjs';
 import { ask, helpText } from './ask.mjs';
+import { getRealtimeArrivals, formatRealtimeArrivals, getRouteArrivalsNearPlace, formatRouteArrivalsNearPlace, getBusLocations, formatBusLocations, getRoutesThroughStop, formatRoutesThroughStop } from './tago.mjs';
 
 export const SERVER_INFO = { name: 'jeju-bus-mcp', title: '제주 버스 노선 안내', version: '0.1.0' };
 export const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
-export const INSTRUCTIONS = '제주 버스 노선·정류장·시간표 질의 도구입니다. 데이터는 제주 버스 시뮬레이터 HTML에 내장된 값이며 실시간/공식 정보가 아닙니다. 요금·실시간 도착 정보는 제공하지 않습니다. 정류장 이름은 부분 일치(예: 제주시청, 중문, 제주공항)로 찾습니다.';
+export const INSTRUCTIONS = '제주 버스 노선·정류장·시간표 질의 도구입니다. 데이터는 제주 버스 시뮬레이터 HTML에 내장된 값이며 실시간/공식 정보가 아닙니다. 요금 정보는 제공하지 않습니다. 실시간 도착 예정과 운행표가 다르면 TAGO 실시간이 우선입니다. 정류장별 실시간 도착 예정 정보는 get_realtime_arrivals(국토교통부 TAGO)로 조회합니다. 정류장 이름은 부분 일치(예: 제주시청, 중문, 제주공항)로 찾습니다.';
 
 const DAY = { type: 'string', enum: ['weekday', 'weekend', 'all'], description: '요일 유형. weekday=평일, weekend=주말·공휴일(토·일), all=전체. 생략하면 오늘(Asia/Seoul) 기준' };
 const S = (description) => ({ type: 'string', description });
@@ -84,6 +85,34 @@ export const TOOLS = [
     run: async (bus, a) => { const d = await bus.getSchedule(a); return { data: d, text: formatters.getSchedule(d) }; },
   },
   {
+    name: 'get_realtime_arrivals', title: '정류장 실시간 버스 도착정보 (TAGO)',
+    description: '정류장(이름 부분 일치, 9자리 정류장 id, 또는 TAGO 정류소ID JEB…)에 곧 도착할 버스의 실시간 도착 예정 정보를 국토교통부 TAGO 버스도착정보 API로 조회합니다. 노선번호, 남은 정류장 수, 도착까지 남은 시간(분), 차량 유형(저상버스 등)을 도착이 빠른 순서로 돌려줍니다. 같은 이름의 방향별 정류장이 여러 곳이면 각각 조회합니다(최대 maxStops곳). route 로 특정 노선만 고를 수 있습니다. 실시간 정보가 없거나 도착 예정 버스가 없으면 시뮬레이터 운행표 기준의 다음 통과 예정 시각을 함께 보여 줍니다(실시간 아님). [우선순위] 시뮬레이터 운행표와 TAGO 실시간 도착 예정이 다르면 TAGO 실시간 정보가 우선입니다. 답할 때는 TAGO 도착 예정(source: tago)을 기준으로 하고, 운행표 시각(source: schedule)은 TAGO 실시간 정보가 없는 노선·정류장에 대한 대체 정보로만 안내하세요.',
+    inputSchema: { type: 'object', properties: { stop: S('정류장 이름 또는 정류장 id (예: 제주시청(광양방면), 405002036)'), route: S('특정 노선만 보기 (예: 202, 여러 개는 쉼표로, 선택)'), maxStops: N('이름이 여러 정류장에 맞을 때 조회할 최대 정류장 수(기본 3, 최대 6)'), fallbackSchedule: { type: 'boolean', description: '운행표 기준 예정 시각을 참고로 함께 표시. 단 TAGO 실시간 정보가 있는 노선은 표시하지 않음(TAGO 우선). 생략하면 TAGO 정보가 없는 노선만 운행표로 보충' }, includeBusLocation: { type: 'boolean', description: '도착 예정 버스(최대 5개 노선)의 접근 위치(TAGO 버스위치정보)도 조회(기본 false)' } }, required: ['stop'] },
+    openWorld: true,
+    run: async (bus, a) => { const d = await getRealtimeArrivals(bus, a); return { data: d, text: formatRealtimeArrivals(d) }; },
+  },
+  {
+    name: 'get_route_arrivals_near_place', title: '장소 주변 정류장 + 노선 방향·행선지·실시간 도착 (TAGO)',
+    description: '사용자가 말한 장소(정류장 이름, 장소명·주소, 또는 "위도,경도") 주변의 정류장을 거리순으로 찾고, route 를 주면 그 노선이 서는 주변 정류장마다 정류장 위치(좌표·거리·도보 시간), 운행 방향(~방면), 다음 정류장, 행선지(종점), 실시간 도착 예정 시간(분)과 남은 정류장 수, 접근 중인 버스 위치를 알려줍니다. route 를 생략하면 주변 정류장별 도착 예정 버스 전체를 보여 줍니다. 실시간 정보가 없으면 시뮬레이터 운행표 기준 예정 시각을 대신 보여 줍니다. 예: "제주시청 근처에서 312번 언제 와?", "중문에서 600번 공항 방향". [우선순위] 시뮬레이터 운행표와 TAGO 실시간 도착 예정이 다르면 TAGO 실시간 정보가 우선입니다. 답할 때는 TAGO 도착 예정(source: tago)을 기준으로 하고, 운행표 시각(source: schedule)은 TAGO 실시간 정보가 없는 노선·정류장에 대한 대체 정보로만 안내하세요.',
+    inputSchema: { type: 'object', properties: { place: S('장소: 정류장 이름, 장소명·주소, 또는 "위도,경도" (예: 제주시청, 제주국제공항, 제주시 문연로 6)'), lat: N('위도 (place 대신)'), lng: N('경도 (place 대신)'), route: S('버스 노선번호 (예: 312, 여러 개는 쉼표로, 선택)'), radiusMeters: N('주변 검색 반경 m (기본 600, 100~3000)'), maxStops: N('보여 줄 정류장 수 (기본 4, 최대 8)'), includeBusLocation: { type: 'boolean', description: '접근 중인 버스 위치 포함 (route 가 있을 때 기본 true)' }, fallbackSchedule: { type: 'boolean', description: '운행표 기준 예정 시각을 참고로 함께 표시. 단 TAGO 실시간 정보가 있는 노선은 표시하지 않음(TAGO 우선)' } } },
+    openWorld: true,
+    run: async (bus, a) => { const d = await getRouteArrivalsNearPlace(bus, a); return { data: d, text: formatRouteArrivalsNearPlace(d) }; },
+  },
+  {
+    name: 'get_bus_locations', title: '노선 실시간 버스 위치 (TAGO)',
+    description: '노선에서 지금 운행 중인 버스들의 실시간 위치(차량번호, 현재 정류소명·순서, 위도·경도)를 국토교통부 TAGO 버스위치정보 API로 조회합니다. stop 을 주면 그 정류장으로 접근 중인 버스의 위치와 정류장까지 직선거리도 알려줍니다. TAGO 노선ID는 그 노선이 서는 정류장의 도착정보에서 자동으로 찾습니다.',
+    inputSchema: { type: 'object', properties: { route: S('노선번호 (예: 312)'), stop: S('접근 버스 위치를 볼 정류장 이름 또는 id (선택)'), routeId: S('TAGO 노선ID (선택, 예: JEB405131201. 알고 있을 때만)') }, required: ['route'] },
+    openWorld: true,
+    run: async (bus, a) => { const d = await getBusLocations(bus, a); return { data: d, text: formatBusLocations(d) }; },
+  },
+  {
+    name: 'get_routes_through_stop', title: '정류장을 지나는 노선 (TAGO 정류소정보)',
+    description: '정류장(이름, 9자리 id, 또는 TAGO 정류소ID JEB…)을 지나는 노선 목록을 국토교통부 TAGO 버스정류소정보(정류소별경유노선)로 조회합니다. 노선마다 TAGO 노선ID, 기점, 종점을 보여 주고, 내장 데이터의 경유 노선과 다른 점을 알려줍니다. 내장 데이터에 없는 정류장도 TAGO 에서 찾아봅니다.',
+    inputSchema: { type: 'object', properties: { stop: S('정류장 이름 또는 정류장 id (예: 제주시청(광양방면), 405002036)') }, required: ['stop'] },
+    openWorld: true,
+    run: async (bus, a) => { const d = await getRoutesThroughStop(bus, a); return { data: d, text: formatRoutesThroughStop(d) }; },
+  },
+  {
     name: 'about_data', title: '데이터 안내',
     description: '이 서버가 담고 있는 데이터의 규모(노선·정류장 수), 원본 파일, 한계(요금·실시간 정보 없음)를 알려줍니다.',
     inputSchema: { type: 'object', properties: {} },
@@ -91,7 +120,7 @@ export const TOOLS = [
   },
 ];
 
-export const toolListForMcp = () => TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }));
+export const toolListForMcp = () => TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: !!t.openWorld } }));
 
 function coerce(schema, args) {
   const out = {}; args = args && typeof args === 'object' ? args : {};
